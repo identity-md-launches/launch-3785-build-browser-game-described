@@ -4,7 +4,7 @@
 // kit's output, so volume, mute and pause just work.
 import type { Kit } from '../platform/kit/types';
 
-export type SoundName = 'thunder' | 'crash' | 'crunch' | 'bail' | 'light' | 'reef' | 'warn' | 'gust' | 'win' | 'lose' | 'tack' | 'tide';
+export type SoundName = 'thunder' | 'crash' | 'crunch' | 'bail' | 'light' | 'reef' | 'warn' | 'gust' | 'win' | 'lose' | 'tack' | 'tide' | 'patch' | 'surf' | 'salvage' | 'broach' | 'peak' | 'deny';
 
 export interface SoundState {
   /** 0 to 1.5: wind strength now, gusts included. */
@@ -219,6 +219,37 @@ export function createSound(kit: Kit): Sound {
       case 'tide':
         tone('sine', note(19), 0.15, 0.01, 1.2);
         tone('sine', note(15), 0.15, 0.01, 1.4, 0.35);
+        break;
+      case 'patch':
+        // Three knocks of a mallet on a wooden plug, and the plug seating.
+        [0, 0.28, 0.56].forEach((d, i) => {
+          burst('bandpass', 520 + i * 40, 260, 4, 0.5, 0.003, 0.14, d, 0.2);
+          tone('triangle', 160 - i * 10, 0.16, 0.003, 0.12, d, 0.7);
+        });
+        tone('sine', note(31), 0.08, 0.02, 0.6, 0.9);
+        break;
+      case 'surf':
+        // The roar of the sea under the stern, and a rising rush.
+        burst('lowpass', 500, 3200, 0.7, 0.7 * strength, 0.4, 1.6, 0, 0.5);
+        burst('bandpass', 1200, 2600, 1.2, 0.35 * strength, 0.3, 1.2, 0.1, 0.3);
+        tone('triangle', note(24), 0.1, 0.05, 1.2, 0, 1.5);
+        break;
+      case 'salvage':
+        tone('sine', note(43), 0.16, 0.005, 0.5);
+        tone('sine', note(50), 0.14, 0.005, 0.8, 0.09);
+        burst('bandpass', 900, 500, 2, 0.3, 0.01, 0.25, 0, 0.2);
+        break;
+      case 'broach':
+        burst('lowpass', 1800, 150, 0.6, 0.8, 0.05, 1.8, 0, 0.6);
+        tone('sawtooth', 110, 0.14, 0.02, 0.8, 0, 0.6);
+        break;
+      case 'peak':
+        [0, 1, 0, 1].forEach((n, i) => tone('sawtooth', note(n + 7), 0.09, 0.1, 0.9, i * 0.5, 0.99));
+        burst('lowpass', 700, 50, 0.7, 0.9, 0.05, 3.5, 0.1, 0.8);
+        break;
+      case 'deny':
+        tone('square', 150, 0.06, 0.005, 0.12);
+        tone('square', 120, 0.06, 0.005, 0.14, 0.1);
         break;
       case 'win':
         [0, 4, 7, 12, 16, 19, 24].forEach((n, i) => tone('triangle', note(n + 24), 0.14, 0.02, 1.8, i * 0.14));

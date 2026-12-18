@@ -27,6 +27,10 @@ export interface Gauge {
   reefed: boolean;
   /** Where a big sea is coming from, or null. */
   seaFrom: number | null;
+  /** True while a big sea is close astern and the sail is drawing: the moment to surf. */
+  surf: boolean;
+  /** True while the boat is riding a sea. */
+  surfing: boolean;
 }
 
 export interface OverlayState {
@@ -350,8 +354,8 @@ function drawGauge(ctx: CanvasRenderingContext2D, room: ReturnType<typeof hudRoo
   ctx.fill();
   // A big sea on its way: a white bar on the rim it will come from.
   if (g.seaFrom !== null) {
-    ctx.strokeStyle = 'rgba(235, 245, 255, 0.95)';
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = g.surf ? 'rgba(120, 240, 160, 1)' : 'rgba(235, 245, 255, 0.95)';
+    ctx.lineWidth = g.surf ? 7 : 5;
     ctx.beginPath();
     ctx.arc(cx, cy, r + 4, g.seaFrom - 0.35 - Math.PI / 2, g.seaFrom + 0.35 - Math.PI / 2);
     ctx.stroke();
@@ -362,6 +366,8 @@ function drawGauge(ctx: CanvasRenderingContext2D, room: ReturnType<typeof hudRoo
   else if (g.boom > g.best + 0.22) words = 'Haul in';
   else if (g.boom < g.best - 0.22) words = 'Ease out';
   if (g.reefed) words += ', reefed';
+  if (g.surf) words = 'Sea astern: Surf now';
+  if (g.surfing) words = 'Surfing';
   ctx.font = FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -370,7 +376,7 @@ function drawGauge(ctx: CanvasRenderingContext2D, room: ReturnType<typeof hudRoo
     const wide = ctx.measureText(words).width + 12;
     ctx.fillStyle = 'rgba(8, 12, 20, 0.6)';
     ctx.fillRect(Math.min(cx - wide / 2, room.clear.r - wide), y - 9, wide, 18);
-    ctx.fillStyle = g.irons ? 'rgba(255, 150, 120, 1)' : words.startsWith('Sail') ? 'rgba(150, 240, 170, 1)' : 'rgba(255, 225, 170, 1)';
+    ctx.fillStyle = g.irons ? 'rgba(255, 150, 120, 1)' : words.startsWith('Sail') || g.surf || g.surfing ? 'rgba(150, 240, 170, 1)' : 'rgba(255, 225, 170, 1)';
     ctx.fillText(words, Math.min(cx, room.clear.r - wide / 2), y);
   }
   ctx.restore();
