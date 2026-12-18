@@ -1,6 +1,7 @@
 // What is drawn over the view on the kit's HUD canvas: a compass strip, a
 // marker for each place the player has to go, the ring that fills while a
-// brazier is being lit, and the dark and red edges of the screen.
+// buoy is being lit, the wind and sail gauge, and the dark and wet edges of
+// the screen.
 //
 // The compass and the markers are laid out three ways: for a wide view, for an
 // upright phone and for a phone on its side. On a phone they keep to the room
@@ -9,7 +10,24 @@ import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
 import { hudRoom } from './hudroom';
 
-export interface Marker { x: number; y: number; z: number; color: string; urgent?: boolean }
+export interface Marker { x: number; y: number; z: number; color: string; urgent?: boolean; label?: string }
+
+/** The wind and sail gauge. Angles are relative to the bow, radians, positive to starboard. */
+export interface Gauge {
+  /** Where the wind comes from. */
+  windFrom: number;
+  /** 0 to 1.5. */
+  wind: number;
+  /** The boom's angle off the centreline now, and the angle that would drive best. */
+  boom: number;
+  best: number;
+  /** True when the bow is too close to the wind for the sail to draw. */
+  irons: boolean;
+  gust: boolean;
+  reefed: boolean;
+  /** Where a big sea is coming from, or null. */
+  seaFrom: number | null;
+}
 
 export interface OverlayState {
   camera: THREE.PerspectiveCamera;
@@ -21,6 +39,7 @@ export interface OverlayState {
   hurt: number;
   /** Where the lighting ring goes and how full it is, or null. */
   channel: { x: number; y: number; z: number; progress: number } | null;
+  gauge: Gauge;
   reducedMotion: boolean;
   time: number;
 }
@@ -125,7 +144,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   ctx.closePath();
   ctx.fill();
 
-  // Markers.
+  // Markers. On a phone they keep clear of the gauge in the top right of the free room.
+  if (phone) fieldRight = Math.min(fieldRight, room.clear.r - gaugeSize(room, phone) * 2 - 8);
   const margin = phone ? 34 : 46;
   placed.length = 0;
   const tanHalf = Math.tan((camera.fov * Math.PI) / 360);
@@ -180,7 +200,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       ctx.closePath();
       ctx.fill();
       ctx.fillStyle = 'rgba(240, 236, 226, 0.9)';
-      ctx.fillText(`${Math.round(distance)} m`, sx, sy + size + 11);
+      ctx.fillText(marker.label && !phone ? `${marker.label}  ${Math.round(distance)} m` : `${Math.round(distance)} m`, sx, sy + size + 11);
       ctx.globalAlpha = 1;
     } else {
       // Off screen: an arrow on the edge, pointing the way.
@@ -234,6 +254,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
     }
   }
 
+  drawGauge(ctx, room, phone, fieldTop, state);
+
   // The ring that fills while lighting.
   if (state.channel) {
     view.set(state.channel.x, state.channel.y, state.channel.z).applyMatrix4(camera.matrixWorldInverse);
@@ -253,4 +275,103 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       ctx.stroke();
     }
   }
+}
+
+function gaugeSize(room: ReturnType<typeof hudRoom>, phone: boolean): number {
+  if (!phone) return 58;
+  return room.tight ? 30 : 40;
+}
+
+/** The wind and sail gauge: wind arrow, the boat from above, the boom, and the best trim as a green wedge. */
+function drawGauge(ctx: CanvasRenderingContext2D, room: ReturnType<typeof hudRoom>, phone: boolean, fieldTop: number, state: OverlayState): void {
+  const g = state.gauge;
+  const r = gaugeSize(room, phone);
+  const cx = room.clear.r - r - 6;
+  const cy = phone ? Math.max(room.clear.t, fieldTop) + r + 8 : room.clear.b - r - 30;
+  if (cy - r < room.clear.t || cx - r < room.clear.l) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(8, 12, 20, 0.55)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(210, 220, 240, 0.25)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // The bow points up. Angle a off the bow is drawn at (sin a, -cos a).
+  const at = (a: number, d: number): [number, number] => [cx + Math.sin(a) * d, cy - Math.cos(a) * d];
+  // The no-go zone either side of the wind.
+  ctx.fillStyle = 'rgba(255, 90, 60, 0.16)';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, r - 3, g.windFrom - 0.7 - Math.PI / 2, g.windFrom + 0.7 - Math.PI / 2);
+  ctx.closePath();
+  ctx.fill();
+  // The hull.
+  ctx.fillStyle = 'rgba(240, 236, 226, 0.85)';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r * 0.42);
+  ctx.quadraticCurveTo(cx + r * 0.2, cy - r * 0.05, cx + r * 0.13, cy + r * 0.32);
+  ctx.lineTo(cx - r * 0.13, cy + r * 0.32);
+  ctx.quadraticCurveTo(cx - r * 0.2, cy - r * 0.05, cx, cy - r * 0.42);
+  ctx.fill();
+  // Best trim and the boom, both from the mast, swung to leeward.
+  const lee = Math.sin(g.windFrom) >= 0 ? -1 : 1;
+  const mastY = cy - r * 0.18;
+  if (!g.irons) {
+    ctx.strokeStyle = 'rgba(120, 230, 150, 0.55)';
+    ctx.lineWidth = r * 0.22;
+    ctx.beginPath();
+    const mid = Math.PI / 2 - lee * g.best;
+    ctx.arc(cx, mastY, r * 0.55, mid - 0.2, mid + 0.2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(230, 160, 90, 1)';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx, mastY);
+  ctx.lineTo(cx + lee * Math.sin(g.boom) * r * 0.62, mastY + Math.cos(g.boom) * r * 0.62);
+  ctx.stroke();
+  // The wind arrow, from where it comes towards the middle.
+  const [ox, oy] = at(g.windFrom, r - 2);
+  const [ix, iy] = at(g.windFrom, r * 0.55);
+  ctx.strokeStyle = g.gust ? 'rgba(255, 220, 120, 1)' : 'rgba(170, 210, 255, 0.95)';
+  ctx.lineWidth = 2 + Math.min(1.5, g.wind) * 2;
+  ctx.beginPath();
+  ctx.moveTo(ox, oy);
+  ctx.lineTo(ix, iy);
+  ctx.stroke();
+  const head = Math.atan2(iy - oy, ix - ox);
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.beginPath();
+  ctx.moveTo(ix + Math.cos(head) * 6, iy + Math.sin(head) * 6);
+  ctx.lineTo(ix + Math.cos(head + 2.4) * 8, iy + Math.sin(head + 2.4) * 8);
+  ctx.lineTo(ix + Math.cos(head - 2.4) * 8, iy + Math.sin(head - 2.4) * 8);
+  ctx.fill();
+  // A big sea on its way: a white bar on the rim it will come from.
+  if (g.seaFrom !== null) {
+    ctx.strokeStyle = 'rgba(235, 245, 255, 0.95)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 4, g.seaFrom - 0.35 - Math.PI / 2, g.seaFrom + 0.35 - Math.PI / 2);
+    ctx.stroke();
+  }
+  // What to do with the sheet, in words, under the gauge.
+  let words = 'Sail drawing';
+  if (g.irons) words = 'Too close to the wind';
+  else if (g.boom > g.best + 0.22) words = 'Haul in';
+  else if (g.boom < g.best - 0.22) words = 'Ease out';
+  if (g.reefed) words += ', reefed';
+  ctx.font = FONT;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const y = cy + r + 12;
+  if (y + 8 < room.clear.b) {
+    const wide = ctx.measureText(words).width + 12;
+    ctx.fillStyle = 'rgba(8, 12, 20, 0.6)';
+    ctx.fillRect(Math.min(cx - wide / 2, room.clear.r - wide), y - 9, wide, 18);
+    ctx.fillStyle = g.irons ? 'rgba(255, 150, 120, 1)' : words.startsWith('Sail') ? 'rgba(150, 240, 170, 1)' : 'rgba(255, 225, 170, 1)';
+    ctx.fillText(words, Math.min(cx, room.clear.r - wide / 2), y);
+  }
+  ctx.restore();
 }

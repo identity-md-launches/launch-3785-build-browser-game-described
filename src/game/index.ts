@@ -1,16 +1,13 @@
-// Lamplight: the template's sample game, and the bar a Toki game is held to.
+// STORM: sail a small boat across a storm-wracked bay, relight its three dead
+// buoys and get back into harbour before the tide turns.
 //
-// A small lamplighter robot rolls through a walled garden at night. Light the
-// six braziers, ring the bell at the centre and hold out while it tolls, then
-// drive off the Hollow that guards the north gate and leave. Shades and
-// stalkers hunt the light the whole way.
+// This file is the rules of a run: sailing, water aboard, the sea's big waves,
+// gusts, the tide and the win and the loss. The sea and the sky are in
+// ocean.ts, the bay in bay.ts, the boat in boat.ts, waterspouts in spouts.ts,
+// sound in audio.ts and the HUD drawing in overlay.ts.
 //
-// This file is the rules of the run. The garden is in world.ts, the robot in
-// robot.ts, the hunters in wisps.ts, sound in audio.ts, textures in textures.ts.
-//
-// Like every game at launch it has no items: src/game/items.json is an empty
-// list, nothing here asks kit.owns, and there is no resume() and no preview.
-// examples/items shows the same game after an items update.
+// A new game has no items: items.json is an empty list and nothing here asks
+// kit.owns. There is no resume() and no preview.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -18,284 +15,336 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { createSound } from './audio';
+import { BASIN, BAY_RADIUS, buildBay, SHORE_Z, START } from './bay';
+import { buildBoat } from './boat';
+import { buildSea, FOG_COLOR, seaHeight } from './ocean';
 import { clearOverlay, drawOverlay, type Marker } from './overlay';
 import { Particles } from './particles';
-import { buildRobot } from './robot';
-import { Wisps, type WispEvents } from './wisps';
-import { glowTexture } from './textures';
-import { buildWorld, HALF, START } from './world';
+import { Spouts } from './spouts';
 
-type Stage = 'kindle' | 'bell' | 'toll' | 'hollow' | 'leave' | 'endless';
+/** Top speed in a full breeze, units (metres) a second. */
+const MAX_SPEED = 13;
+const LIGHT_RANGE = 12;
+const LIGHT_SECONDS = 1.5;
+const BAIL_RATE = 0.12;
+const TO_KNOTS = 1.94;
 
-const RADIUS = 0.45;
-const SPEED = 5;
-const DASH_SPEED = 17;
-const DASH_TIME = 0.2;
-const DASH_RECHARGE = 3.2;
-const PULSE_COST = 0.5;
-const PULSE_RATE = 0.15;
-const LIGHT_SECONDS = 2;
-const BELL_SECONDS = 2;
-const TOLLS = 6;
-const TOLL_GAP = 7;
-const BURN_SECONDS = 55;
+const wrap = (a: number): number => {
+  let x = a;
+  while (x > Math.PI) x -= Math.PI * 2;
+  while (x < -Math.PI) x += Math.PI * 2;
+  return x;
+};
+const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x));
+const smooth = (a: number, b: number, x: number): number => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+/** The compass word for a direction in the world (north is -z). */
+const compassOf = (x: number, z: number): string => {
+  const bearing = Math.atan2(x, -z);
+  return COMPASS[((Math.round(bearing / (Math.PI / 4)) % 8) + 8) % 8];
+};
+const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
-const WHITE = new THREE.Color(0xffffff);
+interface Tuning {
+  tide: number;
+  storm: number;
+  rogueGap: number;
+  spouts: number;
+  leak: number;
+  scoreScale: number;
+}
+
+const TUNING: Record<'squall' | 'tempest', Tuning> = {
+  squall: { tide: 390, storm: 0, rogueGap: 27, spouts: 0, leak: 1, scoreScale: 1 },
+  tempest: { tide: 330, storm: 0.18, rogueGap: 21, spouts: 1, leak: 1.25, scoreScale: 1.4 },
+};
 
 function setup(kit: Kit): Game {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 700);
-  kit.renderer.toneMappingExposure = 1.05;
+  scene.background = FOG_COLOR.clone();
+  scene.fog = new THREE.FogExp2(FOG_COLOR.getHex(), 0.0056);
+  const camera = new THREE.PerspectiveCamera(58, 16 / 9, 0.3, 2000);
+  kit.renderer.toneMappingExposure = 1.15;
 
-  const world = buildWorld(kit, scene);
-  const particles = new Particles(kit.quality === 'low' ? 700 : 1800);
+  const sea = buildSea(kit.quality);
+  scene.add(sea.sky, sea.mesh);
+  const bay = buildBay(kit, scene);
+  const boat = buildBoat(kit);
+  scene.add(boat.group);
+  const spouts = new Spouts(scene);
+  const particles = new Particles(kit.quality === 'low' ? 900 : 2400);
   scene.add(particles.points);
-  const wisps = new Wisps(scene, particles, world.hollowLight, 44);
   const sound = createSound(kit);
-  const total = world.braziers.length;
 
-  const robot = buildRobot(kit);
-  scene.add(robot.group);
-  world.lanternLight.color.copy(robot.flameColor).lerp(WHITE, 0.4);
-
-  // The pulse: a ring of light that runs out along the ground.
-  const ringMaterial = new THREE.MeshBasicMaterial({ color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 96).rotateX(-Math.PI / 2), ringMaterial);
-  ring.position.y = 0.1;
-  ring.visible = false;
-  scene.add(ring);
-  const waveMaterial = new THREE.MeshBasicMaterial({ map: glowTexture(kit), color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
-  const wave = new THREE.Mesh(new THREE.CircleGeometry(1, 48).rotateX(-Math.PI / 2), waveMaterial);
-  wave.visible = false;
-  scene.add(wave);
-  let ringAge = 1;
-  let ringReach = 6;
-
-  // ---- the run -------------------------------------------------------------
-  const player = new THREE.Vector3(START.x, 0, START.z);
-  const velocity = new THREE.Vector3();
-  const dashDirection = new THREE.Vector3();
-  const focus = new THREE.Vector3(START.x, 1.5, START.z);
-  const lanternAt = new THREE.Vector3();
-  const scratch = new THREE.Vector3();
-  const viewSize = new THREE.Vector2();
-  let facing = Math.PI;
-  let camYaw = 0;
-  let camPitch = 0.26;
-  let shake = 0;
-
-  let stage: Stage = 'kindle';
-  let endless = false;
-  let pace = 1;
-  let damage = 0.25;
+  // ---- run state -------------------------------------------------------------
+  let tuning = TUNING.squall;
+  let hardMode = false;
+  const pos = new THREE.Vector2(START.x, START.z);
+  const drift = new THREE.Vector2();
+  const pull = new THREE.Vector2();
+  const wind = new THREE.Vector2(0, 1);
+  let heading = START.heading;
+  let speed = 0;
+  let rudder = 0;
+  let sheet = 0.55;
+  let reefed = false;
+  let water = 0;
+  let leak = 0;
   let time = 0;
-  let clock = 0;
   let score = 0;
   let progress = 0;
-  let health = 1;
-  let invulnerable = 0;
-  let hurtFlash = 0;
-  let energy = 1;
-  let flash = 0;
-  const maxDash = 2;
-  let dashCharges = 2;
-  let dashTimer = 0;
-  let dashRefill = 0;
-  const pulseRange = 6;
-  let lit = 0;
-  let channel = 0;
-  let channelTarget = -2; // -2 nothing, -1 the bell, 0 and up a brazier
-  let promptFor = -2;
-  let spawnIn = 5;
-  let tollsDone = 0;
-  let tollIn = 0;
-  let hollowWounds = 0;
   let over = false;
   let started = false;
-  let lastSpeed = 0;
-  let lanternDim = 1;
-  const burn: number[] = world.braziers.map(() => 0);
+  let windAngle = 0.2;
+  let windNow = 0.8;
+  let gust = 0;
+  let gustIn = 12;
+  let gustHold = 0;
+  let heel = 0;
+  let luff = 0;
+  let best = 0.6;
+  let irons = false;
+  let lastSide = 1;
+  let rogueIn = 24;
+  let rogueActive = false;
+  let rogueDirX = 0;
+  let rogueDirZ = 1;
+  let rogueFront = 0;
+  let rogueAmp = 0;
+  let rogueHitDone = false;
+  let rogueAge = 0;
+  let boltIn = 5;
+  let flash = 0;
+  let flashTarget = 0;
+  let hurt = 0;
+  let shake = 0;
+  let bumpCool = 0;
+  let channel = 0;
+  let channelFor = -1;
+  let promptFor = -1;
+  let heelWarned = 0;
+  let spoutWarned = 0;
+  let homeFrom = 1;
+  let rocksHit = 0;
+  let seasMet = 0;
+  let bailed = 0;
+  let distance = 0;
+  let pitch = 0;
+  let roll = 0;
+  let heave = 0;
+  let pressure = 0;
+  let tideWarned = 0;
+  let dawn = 0;
 
-  const useWord = (input: InputState): string => (input.device === 'touch' ? 'Hold Light' : input.device === 'gamepad' ? 'Hold X' : 'Hold E');
-  const bestSlot = (): string => (endless ? 'bestEndless' : pace > 1 ? 'bestHard' : 'best');
+  // Camera.
+  const focus = new THREE.Vector3(pos.x, 1.5, pos.y);
+  const scratch = new THREE.Vector3();
+  const viewSize = new THREE.Vector2();
+  let camHeading = heading;
+  let camYaw = 0;
+  let camPitch = 0.3;
+  let lookRest = 0;
 
-  const events: WispEvents = {
-    hurt(amount, fromX, fromZ) {
-      if (over || invulnerable > 0) return false;
-      health = Math.max(0, health - amount);
-      invulnerable = 1.2;
-      hurtFlash = 1;
-      channel = 0;
-      const d = Math.hypot(player.x - fromX, player.z - fromZ) || 1;
-      velocity.x += ((player.x - fromX) / d) * 7;
-      velocity.z += ((player.z - fromZ) / d) * 7;
-      if (!kit.reducedMotion) shake = Math.max(shake, 0.35);
-      particles.burst(player.x, 1, player.z, 14, 4, 0.5, 0.35, 2, 0.5, 0.3);
-      return true;
-    },
-    sound(name) { sound.play(name); },
-    shake(amount) { if (!kit.reducedMotion) shake = Math.max(shake, amount); },
-    summon(x, z) {
-      for (let i = 0; i < 2; i += 1) wisps.spawn('shade', x + (Math.random() - 0.5) * 6, z + (Math.random() - 0.5) * 6);
-    },
-    hollowFell() {
-      stage = 'leave';
-      score += Math.round(600 * pace);
-      world.setGate(true);
-      sound.play('gate');
-      sound.play('ignite');
-      kit.hud.say('The Hollow is gone and the gate is opening. Leave the garden.', 6);
-    },
-  };
+  const litCount = (): number => bay.buoys.filter((b) => b.lit).length;
+  const allLit = (): boolean => litCount() === bay.buoys.length;
+  const forwardX = (): number => Math.sin(heading);
+  const forwardZ = (): number => Math.cos(heading);
 
-  const pulseAt = (x: number, z: number, reach: number) => {
-    ring.position.set(x, 0.1, z);
-    ring.visible = true;
-    wave.position.set(x, 0.14, z);
-    wave.visible = true;
-    ringAge = 0;
-    ringReach = reach;
-    particles.burst(x, 1.1, z, 40, reach * 1.6, 0.6, 0.4, robot.flameColor.r * 2, robot.flameColor.g * 2, robot.flameColor.b * 2, 0.5);
-    const hit = wisps.pulse(x, z, reach, events);
-    score += Math.round((hit.shades * 25 + hit.stalkers * 60 + (hit.hollow ? 100 : 0)) * pace);
-    energy = Math.min(1, energy + (hit.shades + hit.stalkers) * 0.06);
-    if (hit.hollow) hollowWounds += 1;
-  };
-
-  const light = (index: number) => {
-    const b = world.braziers[index];
-    b.lit = true;
-    burn[index] = BURN_SECONDS;
-    lit = world.braziers.filter((x) => x.lit).length;
-    health = Math.min(1, health + damage);
-    energy = 1;
-    dashCharges = maxDash;
-    score += Math.round(150 * pace);
-    sound.play('ignite');
-    particles.burst(b.x, 2.2, b.z, 80, 7, 1.6, 0.2, 2.4, 1.1, 0.3, 2.5);
-    wisps.clearNear(b.x, b.z, 9);
-    if (!kit.reducedMotion) flash = Math.max(flash, 0.6);
-    if (endless) { kit.hud.say('Burning again. It will not last.', 3); return; }
-    const left = total - lit;
-    if (left === 0) {
-      stage = 'bell';
-      kit.hud.say('All six burn. Now ring the bell at the centre of the garden.', 6);
-    } else if (lit === 2) {
-      kit.hud.say(`Brazier lit. ${left} to go. Something faster is circling now.`, 5);
+  // ---- the sea and the sky that move whether or not a run is on ---------------
+  const updateWeather = (dt: number) => {
+    sea.state.time += dt;
+    // The wind backs and veers, slowly, and gusts.
+    windAngle = 0.2 + Math.sin(sea.state.time * 0.019) * 0.75 + Math.sin(sea.state.time * 0.047 + 1.3) * 0.3;
+    wind.set(Math.sin(windAngle), Math.cos(windAngle));
+    sea.state.heading = windAngle;
+    sea.state.storm = 0.72 + pressure * 0.75 + tuning.storm;
+    const base = 0.72 + pressure * 0.45 + tuning.storm * 0.5;
+    if (gustHold > 0) {
+      gustHold -= dt;
+      gust = Math.min(1, gust + dt * 1.4);
     } else {
-      kit.hud.say(`Brazier lit. ${left} to go.`, 3.5);
+      gust = Math.max(0, gust - dt * 0.5);
     }
+    windNow = base + gust * 0.5;
+    // Lightning.
+    boltIn -= dt;
+    if (boltIn <= 0) {
+      boltIn = 5 + Math.random() * 10 - pressure * 3;
+      const near = Math.random();
+      flashTarget = (0.5 + near * 0.6) * (kit.reducedMotion ? 0.2 : 1);
+      sound.play('thunder', near);
+    }
+    flash = Math.max(0, flash - dt * 4);
+    if (flashTarget > 0) {
+      flash = Math.max(flash, flashTarget * (0.6 + Math.random() * 0.4));
+      flashTarget = Math.max(0, flashTarget - dt * 3.5);
+    }
+    // The big sea on its way across the bay.
+    if (rogueActive) {
+      rogueAge += dt;
+      rogueFront += (22 + pressure * 6) * dt;
+      const grow = Math.min(1, rogueAge / 2);
+      sea.state.rogue.height = rogueAmp * grow;
+      if (rogueFront - (pos.x * rogueDirX + pos.y * rogueDirZ) > 220) { rogueActive = false; sea.state.rogue.height = 0; }
+    } else {
+      sea.state.rogue.height = Math.max(0, sea.state.rogue.height - dt);
+    }
+    sea.state.rogue.dirX = rogueDirX;
+    sea.state.rogue.dirZ = rogueDirZ;
+    sea.state.rogue.front = rogueFront;
+    dawn = started ? smooth(0.6, 1.1, time / tuning.tide) : 0;
   };
 
-  const spawn = () => {
-    let interval = 9;
-    let most = 3;
-    let stalkers = 0;
-    if (stage === 'kindle') {
-      interval = 9 - (lit / total) * 5.5;
-      most = 2 + lit;
-      stalkers = lit >= 2 ? 0.2 + lit * 0.08 : 0;
-    } else if (stage === 'bell') { interval = 4; most = 8; stalkers = 0.4; }
-    else if (stage === 'toll') { interval = 1.7; most = 12; stalkers = 0.3; }
-    else if (stage === 'hollow') { interval = 6; most = 5; stalkers = 0.35; }
-    else if (stage === 'endless') { interval = Math.max(1.6, 8 - time / 40); most = Math.min(14, 3 + time / 25); stalkers = Math.min(0.5, time / 200); }
-    else return;
-    spawnIn = interval / pace;
-    if (wisps.alive >= most) return;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 22 + Math.random() * 6;
-      const x = Math.max(-HALF + 2, Math.min(HALF - 2, player.x + Math.cos(a) * r));
-      const z = Math.max(-HALF + 2, Math.min(HALF - 2, player.z + Math.sin(a) * r));
-      if (Math.hypot(x - player.x, z - player.z) < 14) continue;
-      wisps.spawn(Math.random() < stalkers ? 'stalker' : 'shade', x, z);
-      return;
-    }
+  /** Pitch, roll and heave from the real surface under the hull. */
+  const settleBoat = (dt: number) => {
+    const fx = forwardX();
+    const fz = forwardZ();
+    const hb = seaHeight(pos.x + fx * 2.6, pos.y + fz * 2.6, sea.state);
+    const hs = seaHeight(pos.x - fx * 2.2, pos.y - fz * 2.2, sea.state);
+    // Port is the boat's +x, which in the world is (cos h, -sin h).
+    const hp = seaHeight(pos.x + fz * 1.3, pos.y - fx * 1.3, sea.state);
+    const hst = seaHeight(pos.x - fz * 1.3, pos.y + fx * 1.3, sea.state);
+    const lee = Math.sin(wrap(windAngle - heading)) >= 0 ? 1 : -1;
+    const k = Math.min(1, dt * 8);
+    pitch += (Math.atan2(hs - hb, 4.8) - pitch) * k;
+    roll += (Math.atan2(hp - hst, 2.6) * 0.8 - lee * Math.min(1.3, heel) * 0.32 - roll) * k;
+    heave += ((hb + hs + hp + hst) / 4 - 0.15 - water * 0.35 - heave) * Math.min(1, dt * 10);
+    boat.group.position.set(pos.x, 0, pos.y);
+    boat.group.rotation.y = heading;
+    boat.tilt.position.y = heave;
+    boat.tilt.rotation.set(pitch, 0, roll);
   };
 
   const placeCamera = (dt: number, snap: boolean) => {
-    scratch.set(player.x, 1.5, player.z);
-    if (snap) focus.copy(scratch); else focus.lerp(scratch, 1 - Math.exp(-dt * 10));
-    const distance = 7.2;
-    const flat = Math.cos(camPitch) * distance;
-    camera.position.set(focus.x + Math.sin(camYaw) * flat, focus.y + Math.sin(camPitch) * distance, focus.z + Math.cos(camYaw) * flat);
-    const edge = HALF - 0.9;
-    camera.position.x = Math.max(-edge, Math.min(edge, camera.position.x));
-    camera.position.z = Math.min(edge, camera.position.z);
-    if (Math.abs(camera.position.x) > 3.2 || world.gateOpen < 0.5) camera.position.z = Math.max(-edge, camera.position.z);
+    scratch.set(pos.x, heave + 1.6, pos.y);
+    if (snap) { focus.copy(scratch); camHeading = heading; } else focus.lerp(scratch, 1 - Math.exp(-dt * 6));
+    camHeading += wrap(heading - camHeading) * (snap ? 1 : Math.min(1, dt * 1.6));
+    const yaw = camHeading + Math.PI + camYaw;
+    const dist = 15;
+    const flat = Math.cos(camPitch) * dist;
+    camera.position.set(focus.x + Math.sin(yaw) * flat, focus.y + Math.sin(camPitch) * dist + 1.5, focus.z + Math.cos(yaw) * flat);
+    const floor = seaHeight(camera.position.x, camera.position.z, sea.state) + 1.4;
+    if (camera.position.y < floor) camera.position.y = floor;
     if (shake > 0.001) {
       camera.position.x += (Math.random() - 0.5) * shake;
       camera.position.y += (Math.random() - 0.5) * shake;
-      shake *= Math.max(0, 1 - dt * 7);
+      shake *= Math.max(0, 1 - dt * 6);
     }
-    camera.lookAt(focus.x, focus.y + 1.0, focus.z);
+    camera.lookAt(focus.x + Math.sin(camHeading) * 5, focus.y + 1.2, focus.z + Math.cos(camHeading) * 5);
   };
 
-  const ambient = (dt: number) => {
-    world.braziers.forEach((b) => {
-      if (Math.hypot(b.x - camera.position.x, b.z - camera.position.z) > 60) return;
-      const rate = b.glow > 0.3 ? 16 : 0.7;
-      if (Math.random() < dt * rate) {
-        particles.emit({
-          x: b.x + (Math.random() - 0.5) * 0.8, y: 1.9, z: b.z + (Math.random() - 0.5) * 0.8,
-          vx: (Math.random() - 0.5) * 0.8, vy: 1 + Math.random() * 1.6, vz: (Math.random() - 0.5) * 0.8,
-          life: 1.4 + Math.random() * 1.6, size: 0.09 + Math.random() * 0.05, r: 2.4, g: 0.9 + Math.random() * 0.5, b: 0.2, lift: 0.8, drag: 0.3,
-        });
-      }
-    });
-    if (Math.random() < dt * 9) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 2 + Math.random() * 12;
-      particles.emit({ x: player.x + Math.cos(a) * r, y: 0.3 + Math.random() * 3, z: player.z + Math.sin(a) * r, vx: 0.3, vy: 0.05, vz: 0.1, life: 4, size: 0.09, r: 0.3, g: 0.36, b: 0.5 });
-    }
-    if (Math.random() < dt * 5) {
+  const ambientParticles = (dt: number) => {
+    // Spray off the bow, the wake, and spray round the foot of each spout.
+    const fx = forwardX();
+    const fz = forwardZ();
+    if (speed > 3 && Math.random() < dt * speed * 3) {
+      const side = Math.random() < 0.5 ? 1 : -1;
       particles.emit({
-        x: lanternAt.x + (Math.random() - 0.5) * 0.2, y: lanternAt.y, z: lanternAt.z + (Math.random() - 0.5) * 0.2,
-        vx: 0, vy: 0.5, vz: 0, life: 1.2, size: 0.1, r: robot.flameColor.r * 1.6, g: robot.flameColor.g * 1.6, b: robot.flameColor.b * 1.6, lift: 0.4,
+        x: pos.x + fx * 2.4 + fz * side * 0.7, y: heave + 0.4, z: pos.y + fz * 2.4 - fx * side * 0.7,
+        vx: fz * side * 2 + fx * speed * 0.3, vy: 2 + Math.random() * 2 + Math.max(0, -pitch) * 6, vz: -fx * side * 2 + fz * speed * 0.3,
+        life: 0.8, size: 0.35, r: 0.5, g: 0.55, b: 0.6, lift: -9, drag: 0.6,
       });
     }
+    if (speed > 1.5 && Math.random() < dt * 14) {
+      particles.emit({ x: pos.x - fx * 2.4 + (Math.random() - 0.5), y: heave + 0.05, z: pos.y - fz * 2.4 + (Math.random() - 0.5), vx: 0, vy: 0.1, vz: 0, life: 2.4, size: 0.5, r: 0.28, g: 0.32, b: 0.36 });
+    }
+    for (const s of spouts.list) {
+      if (Math.hypot(s.x - camera.position.x, s.z - camera.position.z) > 220) continue;
+      for (let i = 0; i < 2; i += 1) {
+        if (Math.random() > dt * 40 * s.grown) continue;
+        const a = Math.random() * Math.PI * 2;
+        const r = 2 + Math.random() * 6;
+        particles.emit({ x: s.x + Math.cos(a) * r, y: 0.5, z: s.z + Math.sin(a) * r, vx: -Math.sin(a) * 9, vy: 4 + Math.random() * 6, vz: Math.cos(a) * 9, life: 1.6, size: 1.4, r: 0.4, g: 0.44, b: 0.48, lift: 2, drag: 0.4 });
+      }
+    }
   };
 
-  /** Everything that moves whether or not a run is being played. */
-  const animate = (dt: number, speed: number, channeling: boolean) => {
-    clock += dt;
-    robot.group.position.set(player.x, 0, player.z);
-    robot.group.rotation.y = facing;
-    robot.update(dt, { time: clock, speed, surge: ((speed - lastSpeed) / Math.max(dt, 0.001)) * 0.05, dashing: dashTimer > 0, channeling, hurt: hurtFlash });
-    lastSpeed = speed;
-    robot.group.updateMatrixWorld(true);
-    robot.lantern.getWorldPosition(lanternAt);
-    // The light sits a little ahead of the lantern, clear of the crook, so nothing next to it burns out white.
-    world.lanternLight.position.set(lanternAt.x + Math.sin(facing) * 0.4, lanternAt.y + 0.12, lanternAt.z + Math.cos(facing) * 0.4);
-    flash = Math.max(0, flash - dt * 2.4);
-    const flicker = 0.92 + Math.sin(clock * 13) * 0.04 + Math.sin(clock * 29) * 0.04;
-    // The lantern gutters when the robot has fallen.
-    const fallen = over && health <= 0;
-    lanternDim += ((fallen ? 0.12 : 1) - lanternDim) * Math.min(1, dt * 3);
-    world.lanternLight.intensity = (58 + flash * 220) * flicker * lanternDim;
-    robot.group.visible = !(invulnerable > 0 && !over && !kit.reducedMotion && Math.floor(clock * 14) % 2 === 0 && dashTimer <= 0);
-    if (ringAge < 1) {
-      ringAge = Math.min(1, ringAge + dt * 2.6);
-      const eased = 1 - Math.pow(1 - ringAge, 3);
-      ring.scale.setScalar(0.4 + eased * (ringReach - 0.4));
-      ringMaterial.opacity = (1 - ringAge) * 0.9;
-      wave.scale.setScalar(0.6 + eased * ringReach * 1.25);
-      waveMaterial.opacity = (1 - ringAge) * (kit.reducedMotion ? 0.15 : 0.3);
-      if (ringAge >= 1) { ring.visible = false; wave.visible = false; }
-    }
-    ambient(dt);
-    world.update(dt, clock, focus, camera);
+  const animate = (dt: number) => {
+    updateWeather(dt);
+    settleBoat(dt);
+    const wr = wrap(windAngle - heading);
+    boat.update(dt, { time: sea.state.time, boom: Math.min(sheet, Math.PI - Math.abs(wr) + 0.1), fill: irons ? 0.05 : clamp(1 - luff, 0.1, 1) * Math.min(1, windNow), luff, reefed, water, bailing: !over && started && bailing, rudder, windRelative: wr, hurt });
+    boat.group.updateMatrixWorld(true);
+    boat.lantern.getWorldPosition(scratch);
+    bay.lantern.position.copy(scratch);
+    spouts.update(dt, sea.state.time, wind.x, wind.y, pos.x, pos.y, pressure > 0.55 ? (pressure - 0.55) * 1.6 : 0, flash);
+    sea.update(camera.position.x, camera.position.z, flash, wind.x, wind.y, dawn);
+    bay.update(dt, sea.state.time, sea.state, focus, camera, wind, 0.45 + pressure * 0.55, flash);
+    ambientParticles(dt);
     kit.renderer.getDrawingBufferSize(viewSize);
     particles.update(dt, viewSize.y, camera.fov);
   };
 
-  const nearestFire = (): number => {
-    let best = 0;
-    for (const b of world.braziers) if (b.glow > 0.2) best = Math.max(best, b.glow * Math.max(0, 1 - Math.hypot(b.x - player.x, b.z - player.z) / 26));
-    return best;
+  let bailing = false;
+
+  const finish = (won: boolean, title: string, reason: string) => {
+    over = true;
+    sound.play(won ? 'win' : 'lose');
+    const lit = litCount();
+    const results = [
+      { label: 'Buoys lit', value: `${lit} of 3` },
+      { label: 'Time at sea', value: clock(time) },
+      { label: 'Tide left', value: clock(Math.max(0, tuning.tide - time)) },
+      { label: 'Big seas met', value: String(seasMet) },
+      { label: 'Rocks struck', value: String(rocksHit) },
+      { label: 'Water bailed', value: `${Math.round(bailed * 100)} buckets` },
+    ];
+    const slot = hardMode ? 'bestTempest' : 'best';
+    kit.store.set(slot, Math.max(Math.floor(score), Number(kit.store.get(slot)) || 0));
+    kit.end({ won, title, reason, results });
   };
 
-  // ---- drawing, with a soft glow on everything bright ----------------------
+  const lightBuoy = (index: number) => {
+    const b = bay.buoys[index];
+    b.lit = true;
+    const lit = litCount();
+    score += Math.round(500 * tuning.scoreScale);
+    sound.play('light');
+    particles.burst(b.x, heave + 5.5, b.z, 90, 9, 1.6, 0.5, 2.6, 1.6, 0.6, 1.5);
+    if (!kit.reducedMotion) flashTarget = Math.max(flashTarget, 0.25);
+    if (lit === bay.buoys.length) {
+      homeFrom = Math.max(40, Math.hypot(pos.x - BASIN.x, pos.y - BASIN.z));
+      kit.hud.say('All three buoys burn. Run for the harbour before the tide turns.', 6);
+    } else {
+      kit.hud.say(`${b.name} is burning. ${bay.buoys.length - lit} to go, and the storm is building.`, 5);
+    }
+    // Every buoy lit wakes another spout somewhere out in the bay.
+    spawnSpout();
+  };
+
+  const spawnSpout = () => {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * (BAY_RADIUS - 70);
+      const x = Math.sin(a) * r;
+      const z = Math.cos(a) * r;
+      if (z > 150) continue;
+      if (Math.hypot(x - pos.x, z - pos.y) < 130) continue;
+      spouts.spawn(x, z);
+      return;
+    }
+  };
+
+  const hitSomething = (impact: number, nx: number, nz: number, words: string) => {
+    if (bumpCool > 0) return;
+    bumpCool = 0.8;
+    const k = clamp(impact / 8, 0.2, 1.4);
+    water = Math.min(1, water + 0.03 + k * 0.07);
+    leak += (0.0008 + k * 0.0016) * tuning.leak;
+    speed *= 0.25;
+    drift.set(nx * (3 + impact * 0.4), nz * (3 + impact * 0.4));
+    hurt = 1;
+    rocksHit += 1;
+    if (!kit.reducedMotion) shake = Math.max(shake, 0.5 * k + 0.2);
+    sound.play('crunch', k);
+    particles.burst(pos.x - nx * 2, heave + 0.6, pos.y - nz * 2, 30, 6, 1, 0.5, 0.6, 0.55, 0.5);
+    kit.hud.say(words, 3);
+  };
+
+  // ---- drawing, with a soft glow on lamps and lightning --------------------------
   let composer: EffectComposer | null = null;
   const sized = new THREE.Vector2();
   let composedAt = '';
@@ -306,7 +355,7 @@ function setup(kit: Kit): Game {
       const target = new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 });
       composer = new EffectComposer(renderer, target);
       composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.5, 0.7, 1.0));
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.55, 0.6, 0.92));
       composer.addPass(new OutputPass());
     }
     const key = `${sized.x}x${sized.y}`;
@@ -319,302 +368,321 @@ function setup(kit: Kit): Game {
     camera,
     render,
     start(options: RunOptions) {
-      ringMaterial.color.copy(robot.flameColor);
-      waveMaterial.color.copy(robot.flameColor);
-      endless = options.mode === 'endless';
-      const hard = options.difficulty === 'hard';
-      pace = hard ? 1.2 : 1;
-      damage = hard ? 0.34 : 0.25;
-      stage = endless ? 'endless' : 'kindle';
-      player.set(START.x, 0, START.z);
-      velocity.set(0, 0, 0);
-      facing = Math.PI;
-      camYaw = 0;
-      camPitch = 0.26;
-      time = 0; score = 0; progress = 0; health = 1; invulnerable = 0; hurtFlash = 0; energy = 1; flash = 0;
-      dashCharges = maxDash; dashTimer = 0; dashRefill = 0;
-      lit = 0; channel = 0; channelTarget = -2; promptFor = -2; spawnIn = 5; tollsDone = 0; tollIn = 0; hollowWounds = 0;
-      over = false;
-      started = true;
-      burn.fill(0);
-      world.reset();
-      wisps.clearAll();
-      if (!endless) for (const b of world.braziers) wisps.guard(b.x, b.z, hard ? 4 : 3);
+      hardMode = options.difficulty === 'tempest';
+      tuning = hardMode ? TUNING.tempest : TUNING.squall;
+      pos.set(START.x, START.z);
+      drift.set(0, 0);
+      // Set off on a reach, the wind on the beam and the bow towards the open bay.
+      heading = wrap(windAngle + (Math.cos(windAngle + Math.PI / 2) < 0 ? Math.PI / 2 : -Math.PI / 2));
+      speed = 4; rudder = 0; sheet = 0.7; reefed = false; water = 0; leak = 0;
+      time = 0; score = 0; progress = 0; over = false; started = true;
+      gust = 0; gustIn = 14; gustHold = 0; heel = 0; luff = 0;
+      rogueIn = hardMode ? 18 : 22; rogueActive = false; rogueAmp = 0; rogueHitDone = true; sea.state.rogue.height = 0;
+      boltIn = 3; flash = 0; flashTarget = 0; hurt = 0; shake = 0; bumpCool = 0;
+      channel = 0; channelFor = -1; promptFor = -1; heelWarned = 0; spoutWarned = 0; tideWarned = 0;
+      rocksHit = 0; seasMet = 0; bailed = 0; distance = 0; pressure = 0; homeFrom = 1;
+      camYaw = 0; camPitch = 0.3; lookRest = 0;
+      bay.reset();
+      spouts.clear();
+      for (let i = 0; i < 1 + tuning.spouts; i += 1) spawnSpout();
       particles.clear();
-      ring.visible = false;
-      wave.visible = false;
-      sound.channel(0);
       placeCamera(0, true);
-      const best = Number(kit.store.get(bestSlot())) || 0;
-      kit.hud.say(endless
-        ? 'Braziers burn out in this mode. Keep as many alight as you can.'
-        : `The garden has gone dark. Light the six braziers.${best > 0 ? ` Best so far: ${best}.` : ''}`, 6);
+      const bestScore = Number(kit.store.get(hardMode ? 'bestTempest' : 'best')) || 0;
+      kit.hud.say(`Three buoys are dark. Sail out, relight them, and come home.${bestScore > 0 ? ` Best so far: ${bestScore}.` : ''}`, 6);
     },
     update(dt: number, input: InputState) {
       time += dt;
-      invulnerable = Math.max(0, invulnerable - dt);
-      hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
-      energy = Math.min(1, energy + (PULSE_RATE * dt) / (pace > 1 ? 1.15 : 1));
+      hurt = Math.max(0, hurt - dt * 2);
+      bumpCool = Math.max(0, bumpCool - dt);
+      const lit = litCount();
+      pressure = clamp((time / tuning.tide) * 0.75 + lit * 0.1, 0, 1);
+      const tideLeft = tuning.tide - time;
 
-      // Look and move.
-      camYaw -= input.look.x;
-      camPitch = Math.max(0.06, Math.min(1.25, camPitch - input.look.y));
-      let wantX = -Math.sin(camYaw) * input.move.y + Math.cos(camYaw) * input.move.x;
-      let wantZ = -Math.cos(camYaw) * input.move.y - Math.sin(camYaw) * input.move.x;
-      const want = Math.hypot(wantX, wantZ);
+      // ---- the helm and the sheet ----
+      bailing = input.held('primary') && water > 0.005;
+      const hands = bailing ? 0.45 : 1;
+      rudder += (clamp(input.move.x, -1, 1) - rudder) * Math.min(1, dt * 8);
+      sheet = clamp(sheet - input.move.y * 0.95 * hands * dt, 0.08, 1.5);
+      if (input.pressed('secondary')) {
+        reefed = !reefed;
+        sound.play('reef');
+        kit.hud.say(reefed ? 'Reefed: less sail, slower, but she stays on her feet in a gust.' : 'Reef shaken out: full sail.', 3);
+      }
 
-      // What can be lit from here.
-      let target = -2;
-      if (stage === 'kindle' || stage === 'endless') {
-        let nearest = 3.1;
-        for (let i = 0; i < world.braziers.length; i += 1) {
-          const b = world.braziers[i];
-          const d = Math.hypot(b.x - player.x, b.z - player.z);
-          if (!b.lit && d < nearest) { nearest = d; target = i; }
+      // ---- the wind on the sail ----
+      const wr = wrap(windAngle - heading);
+      const off = Math.PI - Math.abs(wr); // 0 head to wind, pi dead downwind
+      irons = off < 0.68;
+      best = clamp(off * 0.5, 0.14, 1.45);
+      const err = sheet - best;
+      const eff = Math.exp(-(err / 0.33) * (err / 0.33));
+      const point = irons ? 0 : smooth(0.68, 1.05, off) * (1 - 0.22 * smooth(2.4, Math.PI, off));
+      luff = irons ? 1 : clamp((err - 0.18) / 0.5, 0, 1);
+      const reef = reefed ? 0.62 : 1;
+      const drive = windNow * eff * point * reef;
+      heel = windNow * (1.15 - (off / Math.PI) * 0.85) * (0.55 + Math.max(0, -err) * 1.8) * (reefed ? 0.5 : 1) * (irons ? 0.2 : 0.4 + eff * 0.6);
+      const side = Math.sin(wr) >= 0 ? 1 : -1;
+      if (side !== lastSide && speed > 1) sound.play('tack');
+      lastSide = side;
+      const target = drive * MAX_SPEED * (1 - water * 0.5);
+      speed += (target - speed) * Math.min(1, dt * (target > speed ? 0.45 : 0.7));
+      if (irons) speed = Math.max(-1, speed - dt * 1.2);
+
+      // ---- steering, and a boat with no way on falls off beam to the wind ----
+      const turn = rudder * (0.4 + 0.7 * clamp(speed / 7, 0, 1)) * hands;
+      heading = wrap(heading - turn * dt);
+      if (Math.abs(speed) < 2.5) heading = wrap(heading + Math.sin(2 * (wr - Math.PI / 2 * side)) * -0.18 * dt);
+
+      // ---- gusts ----
+      gustIn -= dt;
+      if (gustIn <= 0) {
+        gustIn = 16 + Math.random() * 10 - pressure * 7;
+        gustHold = 2.5 + Math.random() * 2;
+        sound.play('gust');
+        if (!reefed && heel > 0.65) kit.hud.say('Gust coming. Ease the sheet or reef.', 2.5);
+      }
+      heelWarned = Math.max(0, heelWarned - dt);
+      if (heel > 1) {
+        water = Math.min(1, water + (heel - 1) * 0.16 * dt);
+        if (Math.random() < dt * 20) {
+          const lee = Math.sin(wr) >= 0 ? 1 : -1;
+          particles.emit({ x: pos.x + Math.cos(heading) * lee * 1.3, y: heave + 0.3, z: pos.y - Math.sin(heading) * lee * 1.3, vx: 0, vy: 2, vz: 0, life: 0.6, size: 0.4, r: 0.5, g: 0.6, b: 0.65, lift: -6 });
         }
-      } else if (stage === 'bell' && Math.hypot(player.x, player.z) < 4.6) {
-        target = -1;
+        if (heelWarned <= 0) { heelWarned = 6; kit.hud.say('She is laid over and shipping water. Ease out or reef.', 3); }
       }
-      if (target !== channelTarget) { channelTarget = target; channel = 0; }
-      if (target !== -2 && target !== promptFor) {
-        kit.hud.say(target === -1 ? `${useWord(input)} to ring the bell` : `${useWord(input)} to light the brazier`, 2.5);
+
+      // ---- waterspouts and the push of the wind ----
+      const core = spouts.pull(pos.x, pos.y, pull);
+      drift.x += (pull.x + wind.x * windNow * 0.6) * dt;
+      drift.y += (pull.y + wind.y * windNow * 0.6) * dt;
+      drift.multiplyScalar(Math.exp(-dt * 0.9));
+      if (core > 0) {
+        water = Math.min(1, water + core * 0.11 * dt);
+        heading = wrap(heading + core * 2.4 * dt);
+        leak += core * 0.0015 * dt * tuning.leak;
+        hurt = Math.max(hurt, core * 0.8);
+        if (!kit.reducedMotion) shake = Math.max(shake, core * 0.4);
       }
-      promptFor = target;
-      const need = target === -1 ? BELL_SECONDS : LIGHT_SECONDS;
-      const channeling = target !== -2 && input.held('use');
-      if (channeling) {
+      spoutWarned = Math.max(0, spoutWarned - dt);
+      const spoutDistance = spouts.nearest(pos.x, pos.y);
+      if (spoutDistance < 60 && spoutWarned <= 0) { spoutWarned = 12; kit.hud.say('Waterspout close by. It drags you in: sail across its pull.', 3.5); }
+
+      // ---- move and collide ----
+      const before = pos.clone();
+      pos.x += (forwardX() * speed + drift.x) * dt;
+      pos.y += (forwardZ() * speed + drift.y) * dt;
+      for (const c of bay.colliders) {
+        const dx = pos.x - c.x;
+        const dz = pos.y - c.z;
+        const reach = c.r + 1.7;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= reach * reach) continue;
+        const d = Math.sqrt(d2) || 0.001;
+        const nx = dx / d;
+        const nz = dz / d;
+        pos.x = c.x + nx * reach;
+        pos.y = c.z + nz * reach;
+        const into = -((forwardX() * speed + drift.x) * nx + (forwardZ() * speed + drift.y) * nz);
+        if (into > 1.2) hitSomething(into, nx, nz, c.wall ? 'You struck the harbour wall.' : 'Rocks! The hull is holed and taking water.');
+      }
+      const fromCentre = Math.hypot(pos.x, pos.y);
+      if (fromCentre > BAY_RADIUS - 6 && pos.y < SHORE_Z - 60) {
+        const nx = -pos.x / fromCentre;
+        const nz = -pos.y / fromCentre;
+        pos.x = -nx * (BAY_RADIUS - 6);
+        pos.y = -nz * (BAY_RADIUS - 6);
+        hitSomething(Math.max(2, speed), nx, nz, 'The cliffs! Keep off the shore.');
+      }
+      if (pos.y > SHORE_Z - 3) {
+        pos.y = SHORE_Z - 3;
+        hitSomething(Math.max(2, speed), 0, -1, 'Aground on the shore.');
+      }
+      distance += Math.hypot(pos.x - before.x, pos.y - before.y);
+
+      // ---- big seas ----
+      rogueIn -= dt;
+      if (rogueIn <= 0 && !rogueActive) {
+        rogueIn = tuning.rogueGap - pressure * 9 + Math.random() * 5;
+        const a = windAngle + (Math.random() - 0.5) * 1.6;
+        rogueDirX = Math.sin(a);
+        rogueDirZ = Math.cos(a);
+        rogueFront = pos.x * rogueDirX + pos.y * rogueDirZ - 150;
+        rogueAmp = 2.4 + pressure * 1.8 + tuning.storm * 2;
+        rogueActive = true;
+        rogueAge = 0;
+        rogueHitDone = false;
+        sound.play('warn');
+        kit.hud.say(`A big sea is coming from the ${compassOf(-rogueDirX, -rogueDirZ)}. Turn your bow into it.`, 4.5);
+      }
+      if (rogueActive && !rogueHitDone && rogueFront >= pos.x * rogueDirX + pos.y * rogueDirZ - 2) {
+        rogueHitDone = true;
+        seasMet += 1;
+        const meet = -(forwardX() * rogueDirX + forwardZ() * rogueDirZ);
+        const size = rogueAmp / 3;
+        let shipped = 0.3;
+        let words = 'Caught beam-on! She is half full.';
+        if (meet > 0.72) { shipped = 0.05; words = 'Took it on the bow. Well met.'; score += Math.round(60 * tuning.scoreScale); }
+        else if (meet < -0.72) { shipped = 0.13; words = 'It broke over the stern.'; }
+        water = Math.min(1, water + shipped * size);
+        drift.x += rogueDirX * 6 * size;
+        drift.y += rogueDirZ * 6 * size;
+        speed *= meet > 0.72 ? 0.6 : 0.8;
+        if (!kit.reducedMotion) shake = Math.max(shake, 0.25 + shipped * 1.6);
+        sound.play('crash', 0.5 + shipped * 1.6);
+        particles.burst(pos.x, heave + 1, pos.y, 70, 8, 1.2, 0.7, 0.6, 0.66, 0.72, -4);
+        kit.hud.say(words, 3);
+      }
+
+      // ---- water aboard ----
+      const rain = (0.0036 + pressure * 0.0024) * tuning.leak;
+      water = clamp(water + (rain + leak) * dt, 0, 1);
+      if (bailing) {
+        const out = Math.min(water, BAIL_RATE * dt);
+        water -= out;
+        bailed += out;
+        if (Math.random() < dt * 3) {
+          boat.bucket.getWorldPosition(scratch);
+          particles.burst(scratch.x, scratch.y + 0.3, scratch.z, 8, 2.5, 0.7, 0.25, 0.5, 0.6, 0.7, -8);
+        }
+      }
+
+      // ---- the buoys ----
+      let near = -1;
+      let nearest = LIGHT_RANGE;
+      for (let i = 0; i < bay.buoys.length; i += 1) {
+        const b = bay.buoys[i];
+        const d = Math.hypot(b.x - pos.x, b.z - pos.y);
+        if (!b.lit && d < nearest) { nearest = d; near = i; }
+      }
+      if (near !== channelFor) { channelFor = near; channel = 0; }
+      if (near >= 0 && near !== promptFor) {
+        const word = input.device === 'touch' ? 'Hold Light' : input.device === 'gamepad' ? 'Hold X' : 'Hold E';
+        kit.hud.say(`${word} to relight ${bay.buoys[near].name}.`, 3);
+      }
+      promptFor = near;
+      if (near >= 0 && input.held('use')) {
         channel += dt;
-        wantX *= 0.25;
-        wantZ *= 0.25;
         if (Math.random() < dt * 30) {
-          const tx = target === -1 ? 0 : world.braziers[target].x;
-          const tz = target === -1 ? 0 : world.braziers[target].z;
+          const b = bay.buoys[near];
           const t = Math.random();
-          particles.emit({ x: lanternAt.x + (tx - lanternAt.x) * t, y: lanternAt.y + (2 - lanternAt.y) * t, z: lanternAt.z + (tz - lanternAt.z) * t, vx: 0, vy: 0.8, vz: 0, life: 0.5, size: 0.14, r: 2, g: 1.2, b: 0.5 });
+          particles.emit({ x: pos.x + (b.x - pos.x) * t, y: heave + 2 + 3.5 * t, z: pos.y + (b.z - pos.y) * t, vx: 0, vy: 0.6, vz: 0, life: 0.5, size: 0.35, r: 2.2, g: 1.4, b: 0.5 });
         }
-        if (channel >= need) {
-          channel = 0;
-          if (target === -1) {
-            stage = 'toll';
-            tollsDone = 0;
-            tollIn = 0;
-            score += Math.round(200 * pace);
-            kit.hud.say('The bell is waking. Stay close to it until the sixth toll.', 6);
-          } else {
-            light(target);
-          }
-        }
+        if (channel >= LIGHT_SECONDS) { channel = 0; lightBuoy(near); }
       } else {
         channel = Math.max(0, channel - dt * 2);
       }
-      sound.channel(channeling ? channel / need + 0.01 : 0);
 
-      // Dash.
-      if (dashCharges < maxDash) {
-        dashRefill += dt;
-        if (dashRefill >= DASH_RECHARGE) { dashRefill = 0; dashCharges += 1; sound.play('ready'); }
-      } else {
-        dashRefill = 0;
-      }
-      if (input.pressed('dash') && dashCharges > 0 && dashTimer <= 0) {
-        dashCharges -= 1;
-        dashTimer = DASH_TIME;
-        if (want > 0.2) dashDirection.set(wantX / want, 0, wantZ / want); else dashDirection.set(Math.sin(facing), 0, Math.cos(facing));
-        invulnerable = Math.max(invulnerable, 0.38);
-        channel = 0;
-        sound.play('dash');
-      }
-      if (dashTimer > 0) {
-        dashTimer -= dt;
-        velocity.copy(dashDirection).multiplyScalar(DASH_SPEED);
-        for (let i = 0; i < 3; i += 1) {
-          particles.emit({ x: player.x + (Math.random() - 0.5) * 0.5, y: 0.4 + Math.random() * 1.1, z: player.z + (Math.random() - 0.5) * 0.5, vx: 0, vy: 0.2, vz: 0, life: 0.45, size: 0.3, r: robot.flameColor.r, g: robot.flameColor.g, b: robot.flameColor.b });
-        }
-      } else {
-        const ease = Math.min(1, dt * 12);
-        velocity.x += (wantX * SPEED - velocity.x) * ease;
-        velocity.z += (wantZ * SPEED - velocity.z) * ease;
-      }
-      player.x += velocity.x * dt;
-      player.z += velocity.z * dt;
-      world.resolve(player, RADIUS);
-      const speed = Math.hypot(velocity.x, velocity.z);
-      if (speed > 0.4) {
-        let turn = Math.atan2(velocity.x, velocity.z) - facing;
-        while (turn > Math.PI) turn -= Math.PI * 2;
-        while (turn < -Math.PI) turn += Math.PI * 2;
-        facing += turn * Math.min(1, dt * 12);
-      }
+      // ---- spouts gather as the storm builds ----
+      const wanted = 1 + tuning.spouts + litCount() + (pressure > 0.6 ? 1 : 0);
+      if (spouts.list.length < wanted && time > 10) spawnSpout();
 
-      // Pulse.
-      if (input.pressed('primary')) {
-        if (energy >= PULSE_COST) {
-          energy -= PULSE_COST;
-          flash = kit.reducedMotion ? 0.25 : 1;
-          sound.play('pulse');
-          pulseAt(player.x, player.z, pulseRange);
-        } else {
-          sound.play('empty');
-        }
-      }
+      // ---- the tide ----
+      if (tideLeft < 90 && tideWarned < 1) { tideWarned = 1; sound.play('tide'); kit.hud.say('A minute and a half until the tide turns.', 4); }
+      if (tideLeft < 30 && tideWarned < 2) { tideWarned = 2; sound.play('tide'); kit.hud.say('Thirty seconds of tide left!', 4); }
 
-      // The stages of the run.
-      if (stage === 'toll') {
-        tollIn -= dt;
-        if (tollIn <= 0) {
-          tollsDone += 1;
-          tollIn = TOLL_GAP;
-          world.toll();
-          sound.play('bell');
-          pulseAt(0, 0, 11);
-          events.shake(0.15);
-          if (tollsDone >= TOLLS) {
-            stage = 'hollow';
-            wisps.summonHollow(0, -HALF + 8, pace > 1 ? 8 : 6);
-            hollowWounds = 0;
-            sound.play('rumble');
-            kit.hud.say('The Hollow has come to the north gate. Pulse it when it is close, and dash clear of its ring.', 7);
-          }
-        }
-      } else if (stage === 'leave') {
-        if (player.z < -HALF - 1.3) {
-          score += Math.round((400 + Math.max(0, 420 - time) * 2 + health * 200) * pace);
-          progress = 1;
-          over = true;
-          sound.play('win');
-          kit.store.set(bestSlot(), Math.max(Math.floor(score), Number(kit.store.get(bestSlot())) || 0));
-          kit.end({
-            won: true,
-            title: 'The garden is lit',
-            reason: 'Six braziers burning, the bell rung, the Hollow broken, and you walked out by the north gate.',
-            results: [{ label: 'Time', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: `${lit} of 6` }, { label: 'Tolls outlasted', value: String(tollsDone) }],
-          });
-          return;
-        }
-      } else if (stage === 'endless') {
-        for (let i = 0; i < world.braziers.length; i += 1) {
-          const b = world.braziers[i];
-          if (!b.lit) continue;
-          burn[i] -= dt;
-          if (burn[i] <= 0) { b.lit = false; lit = world.braziers.filter((x) => x.lit).length; kit.hud.say('A brazier has burned out.', 3); }
-        }
-        score += lit * dt * 12 * pace;
-      }
-      spawnIn -= dt;
-      if (spawnIn <= 0) spawn();
-      wisps.update(dt, clock, player.x, player.z, pace, damage, events);
-
-      // Progress never goes down.
-      let now = 0;
-      if (endless) now = 1 - Math.exp(-time / 240);
-      else if (stage === 'kindle') now = (lit / total) * 0.6;
-      else if (stage === 'bell') now = 0.6;
-      else if (stage === 'toll') now = 0.62 + (tollsDone / TOLLS) * 0.13;
-      else if (stage === 'hollow') now = 0.75 + Math.min(1, hollowWounds / Math.max(1, wisps.hollow.maxHp)) * 0.15;
-      else now = 0.9 + Math.min(0.09, (Math.max(0, -player.z - 20) / (HALF - 20)) * 0.09);
+      // ---- score and progress ----
+      score += dt * Math.max(0, speed) * 0.4;
+      const nowLit = litCount();
+      let now = (nowLit / 3) * 0.75;
+      if (nowLit === 3) now = 0.75 + 0.24 * clamp(1 - Math.hypot(pos.x - BASIN.x, pos.y - BASIN.z) / homeFrom, 0, 1);
       progress = Math.max(progress, now);
 
       placeCamera(dt, false);
-      animate(dt, Math.min(1, speed / SPEED), channeling);
+      animate(dt);
+      camYaw = wrap(camYaw - input.look.x);
+      camPitch = clamp(camPitch - input.look.y, 0.06, 1.0);
+      if (Math.abs(input.look.x) + Math.abs(input.look.y) > 0.0001) lookRest = 0; else lookRest += dt;
+      if (lookRest > 2.5 && Math.abs(speed) > 2) camYaw *= Math.max(0, 1 - dt * 0.8);
 
-      // Sound and the HUD.
-      let danger = 0;
-      if (wisps.hollow.active && !wisps.hollow.dying) danger = Math.max(0, 1 - Math.hypot(wisps.hollow.x - player.x, wisps.hollow.z - player.z) / 18);
-      sound.update(dt, { warmth: world.warmth, speed: Math.min(1, speed / SPEED), fire: nearestFire(), danger });
-
+      // ---- the HUD ----
       const hud = kit.hud;
-      if (stage === 'kindle') hud.objective(`Light the braziers: ${lit} of ${total}`);
-      else if (stage === 'bell') hud.objective('Ring the bell at the centre of the garden');
-      else if (stage === 'toll') hud.objective(`Stay by the bell: toll ${tollsDone} of ${TOLLS}`);
-      else if (stage === 'hollow') hud.objective('Drive off the Hollow at the north gate');
-      else if (stage === 'leave') hud.objective('Leave through the north gate');
-      else hud.objective(`Keep the braziers burning: ${lit} alight`);
-      hud.meter('health', 'Casing', health);
-      hud.meter('pulse', 'Pulse', energy);
-      hud.meter('hollow', 'The Hollow', wisps.hollow.active && !wisps.hollow.dying ? wisps.hollow.hp / wisps.hollow.maxHp : null);
-      hud.counter('dash', 'Dash', String(dashCharges));
-      hud.counter('lit', 'Braziers', `${lit} / ${total}`);
+      if (nowLit < 3) hud.objective(`Relight the buoys: ${nowLit} of 3`);
+      else hud.objective('Run for the harbour');
+      hud.meter('water', 'Water aboard', water);
+      hud.meter('tide', 'Tide', clamp(tideLeft / tuning.tide, 0, 1));
+      hud.counter('buoys', 'Buoys', `${nowLit} / 3`);
+      hud.counter('speed', 'Speed', `${Math.max(0, speed * TO_KNOTS).toFixed(1)} kn`);
       hud.counter('score', 'Score', String(Math.floor(score)));
-
       const markers: Marker[] = [];
-      if (stage === 'kindle' || stage === 'endless') {
-        for (const b of world.braziers) if (!b.lit) markers.push({ x: b.x, y: 3.2, z: b.z, color: 'rgba(255, 176, 87, 0.95)' });
-      } else if (stage === 'bell' || stage === 'toll') {
-        markers.push({ x: 0, y: 7.6, z: 0, color: 'rgba(255, 224, 150, 0.95)', urgent: stage === 'bell' });
-      } else if (stage === 'hollow') {
-        markers.push({ x: wisps.hollow.x, y: 7.5, z: wisps.hollow.z, color: 'rgba(190, 150, 255, 0.95)', urgent: true });
-      } else {
-        markers.push({ x: 0, y: 5, z: -HALF - 1, color: 'rgba(170, 205, 255, 0.95)', urgent: true });
-      }
-      let ringAt: { x: number; y: number; z: number; progress: number } | null = null;
-      if (target !== -2 && channel > 0) {
-        ringAt = target === -1
-          ? { x: 0, y: 4, z: 0, progress: channel / BELL_SECONDS }
-          : { x: world.braziers[target].x, y: 3.2, z: world.braziers[target].z, progress: channel / LIGHT_SECONDS };
-      }
-      drawOverlay(hud.canvas, hud.layout(), { camera, markers, playerX: player.x, playerZ: player.z, health, hurt: hurtFlash, channel: ringAt, reducedMotion: kit.reducedMotion, time: clock });
+      for (const b of bay.buoys) if (!b.lit) markers.push({ x: b.x, y: 8, z: b.z, color: 'rgba(255, 186, 96, 0.95)', label: b.name });
+      if (nowLit === 3) markers.push({ x: BASIN.x, y: 6, z: BASIN.z - 10, color: 'rgba(150, 230, 170, 0.95)', urgent: true, label: 'Harbour' });
+      const relWindFrom = wrap(-(wr + Math.PI));
+      const seaFrom = rogueActive && !rogueHitDone ? wrap(-(wrap(Math.atan2(rogueDirX, rogueDirZ) - heading) + Math.PI)) : null;
+      const ring = near >= 0 && channel > 0 ? { x: bay.buoys[near].x, y: 7, z: bay.buoys[near].z, progress: channel / LIGHT_SECONDS } : null;
+      drawOverlay(hud.canvas, hud.layout(), {
+        camera, markers, playerX: pos.x, playerZ: pos.y, health: 1 - water, hurt, channel: ring, reducedMotion: kit.reducedMotion, time: sea.state.time,
+        gauge: { windFrom: relWindFrom, wind: windNow, boom: sheet, best, irons, gust: gust > 0.3, reefed, seaFrom },
+      });
 
-      if (health <= 0 && !over) {
-        over = true;
-        sound.play('lose');
-        sound.channel(0);
-        particles.burst(player.x, 1, player.z, 50, 5, 1.2, 0.4, 2, 0.7, 0.3, 1);
-        kit.store.set(bestSlot(), Math.max(Math.floor(score), Number(kit.store.get(bestSlot())) || 0));
-        const where: Record<Stage, string> = {
-          kindle: 'Your casing failed before every brazier was lit.',
-          bell: 'Your casing failed on the way to the bell.',
-          toll: 'Your casing failed while the bell was still tolling.',
-          hollow: 'The Hollow put your lantern out.',
-          leave: 'Your casing failed within sight of the gate.',
-          endless: 'The night ran longer than your lantern.',
-        };
-        kit.end({
-          won: false,
-          title: 'The dark closed in',
-          reason: where[stage],
-          results: endless
-            ? [{ label: 'Time held', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: String(lit) }]
-            : [{ label: 'Time', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: `${lit} of 6` }, { label: 'Tolls outlasted', value: String(tollsDone) }],
-        });
+      sound.update(dt, { wind: windNow, rain: 0.45 + pressure * 0.55, speed: clamp(speed / MAX_SPEED, 0, 1), luff: luff * Math.min(1, windNow), spout: clamp(1 - spoutDistance / 90, 0, 1), lit: nowLit, water, bailing });
+
+      // ---- the end of a run ----
+      if (nowLit === 3 && Math.abs(pos.x - BASIN.x) < BASIN.halfWidth && pos.y > BASIN.from) {
+        score += Math.round((1000 + Math.max(0, tideLeft) * 4 + (1 - water) * 400) * tuning.scoreScale);
+        progress = 1;
+        finish(true, 'Safe in harbour', `All three buoys burning and the boat home with ${clock(tideLeft)} of tide to spare.`);
+        return;
+      }
+      if (water >= 1) {
+        finish(false, 'Swamped', nowLit === 3 ? 'She filled and went down within sight of the harbour lights.' : `She filled and went down with ${3 - nowLit} buoy${3 - nowLit === 1 ? '' : 's'} still dark.`);
+        return;
+      }
+      if (tideLeft <= 0) {
+        finish(false, 'The tide has turned', nowLit === 3 ? 'The ebb ran out of the harbour mouth and would not let you in.' : 'The ebb set in before every buoy was burning.');
       }
     },
     idle(dt: number) {
-      // Title and end screens: the garden stays alive and the camera circles.
-      // No circling after a win: the robot is in the gateway and the camera would pass through its walls.
-      if (!(over && progress >= 1)) camYaw += dt * (started ? 0.12 : 0.07);
-      hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
-      velocity.set(0, 0, 0);
-      dashTimer = 0;
+      if (!started) camYaw += dt * 0.08;
+      else if (!over) camYaw += dt * 0.05;
+      bailing = false;
+      if (!started) {
+        // On the title screen the boat waits at the harbour mouth, head to wind.
+        heading = wrap(heading + wrap(windAngle + Math.PI - heading) * dt * 0.3);
+      } else {
+        speed *= Math.max(0, 1 - dt * 0.5);
+        pos.x += (forwardX() * speed) * dt * 0.3;
+        pos.y += (forwardZ() * speed) * dt * 0.3;
+      }
+      hurt = Math.max(0, hurt - dt * 2);
       placeCamera(dt, false);
-      animate(dt, 0, false);
-      wisps.hover(clock);
-      sound.update(dt, { warmth: world.warmth, speed: 0, fire: nearestFire(), danger: 0 });
-      sound.channel(0);
+      animate(dt);
+      sound.update(dt, { wind: windNow, rain: 0.5, speed: 0, luff: 0.2, spout: 0, lit: litCount(), water, bailing: false });
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
       return {
         score: Math.max(0, Math.floor(score)),
         progress,
-        health,
-        stats: { dashCharges: maxDash, pulseRange, hitsToFall: Math.round(1 / damage), moveSpeed: SPEED },
+        health: clamp(1 - water, 0, 1),
+        stats: {
+          speedKnots: Math.round(Math.max(0, speed) * TO_KNOTS * 10) / 10,
+          topSpeedKnots: Math.round(MAX_SPEED * 1.5 * TO_KNOTS),
+          waterAboard: Math.round(water * 100) / 100,
+          leakPerMinute: Math.round((0.0036 * tuning.leak + leak) * 60 * 1000) / 1000,
+          bailPerSecond: BAIL_RATE,
+          sheetAngle: Math.round(sheet * 100) / 100,
+          wind: Math.round(windNow * 100) / 100,
+          reefed: reefed ? 1 : 0,
+          buoysLit: litCount(),
+          tideSeconds: Math.max(0, Math.round(tuning.tide - time)),
+          distanceSailed: Math.round(distance),
+        },
       };
     },
   };
-  camYaw = 0.5;
+  camYaw = 0.6;
   placeCamera(0, true);
   return game;
 }
 
 export const gameDefinition: GameDefinition = {
-  title: 'Lamplight',
-  tagline: 'Light the garden. Wake the bell. Leave by the gate.',
-  briefing: 'The old garden has gone dark, and something lives in the dark. Roll between the six braziers and light each one, ring the bell at the centre, then drive off what guards the north gate.',
-  theme: { accent: '#ffb057', ink: '#f3ead8', surface: '#0a0f1a' },
-  actions: { primary: 'Pulse', dash: 'Dash', use: 'Light' },
+  title: 'STORM',
+  tagline: 'Relight the bay\'s buoys before the tide turns',
+  briefing: 'The storm has put out the three buoys that guard the bay. Sail out, read the wind, trim the sail and bail when the big seas break over you. Relight all three and get back inside the harbour before the tide turns.',
+  theme: { accent: '#ffb44c', ink: '#e8eef2', surface: '#0b1219' },
+  actions: { primary: 'Bail', secondary: 'Reef', use: 'Light' },
   options: [
-    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'standard', label: 'Standard' }, { id: 'hard', label: 'Hard' }] },
-    { id: 'mode', label: 'Mode', choices: [{ id: 'vigil', label: 'Vigil' }, { id: 'endless', label: 'Endless night' }] },
+    { id: 'difficulty', label: 'Weather', choices: [{ id: 'squall', label: 'Squall' }, { id: 'tempest', label: 'Tempest' }] },
   ],
   setup,
 };
