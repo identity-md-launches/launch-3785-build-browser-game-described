@@ -8,7 +8,7 @@ import type { Kit } from '../platform/kit/types';
 import { seaHeight, type SeaState } from './ocean';
 import type { Collider } from './bay';
 import { SPOUT_CORE, SPOUT_REACH, type Spout } from './spouts';
-import { glowTexture, woodTexture } from './textures';
+import { glowTexture, weatheredTexture, woodTexture } from './textures';
 
 export interface Crate {
   x: number;
@@ -52,7 +52,7 @@ export class Salvage {
     this.pole = new THREE.CylinderGeometry(0.05, 0.05, 1.6, 6).translate(0, 0.8, 0);
     this.bulb = new THREE.SphereGeometry(0.16, 10, 8);
     this.boxMaterial = new THREE.MeshStandardMaterial({ map: woodTexture(kit, '#7a5a34'), roughness: 0.85 });
-    this.bandMaterial = new THREE.MeshStandardMaterial({ color: 0xd8642a, roughness: 0.5, emissive: 0x3a1004 });
+    this.bandMaterial = new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#d8642a', 31), roughness: 0.5, emissive: 0x3a1004 });
     this.strobeMaterial = new THREE.MeshStandardMaterial({ color: 0xbfe6ff, emissive: 0x9fd8ff, emissiveIntensity: 4 });
     this.haloMaterial = new THREE.SpriteMaterial({ map: glowTexture(kit), color: 0x9fd8ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.8 });
   }

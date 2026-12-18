@@ -21,7 +21,7 @@ The page is split in two, and the split is fixed:
 
 ## Colors
 
-Theme handed to the kit (`src/game/index.ts:936`, `gameDefinition.theme`):
+Theme handed to the kit (`src/game/index.ts:976`, `gameDefinition.theme`):
 
 | Token | Value | Job |
 | --- | --- | --- |
@@ -46,7 +46,32 @@ Overlay colours (`src/game/overlay.ts`, canvas `rgba()` strings):
 
 World colours: fog and sky horizon `#1b2430` (`FOG_COLOR`, `src/game/ocean.ts`), deep sea
 `#07141c`, crest `#1d4250`, zenith `#070a10`, hull `#24463d`, sail `#c98a4b`, oilskin
-`#e0b020`, buoy bands `#b3261e` / `#e6e1d6`, lamp light `#ffc46a`.
+`#e0b020`, buoy bands `#b3261e` / `#e6e1d6`, lamp light `#ffc46a`, lightning `#e8eeff`, moored hulls `#3b5f7a`, `#7a2f26`, `#2f5a3d`, `#6b5a2a`, turf `#25301f`, slate `#17181b`
+to `#4a3e3a`, plaster `#c8c2b6`.
+
+## World materials
+
+Every surface in the world has a texture drawn in code (`src/game/textures.ts`); nothing is a
+flat colour placeholder.
+
+| Texture | Function | Used on |
+| --- | --- | --- |
+| Wet rock with lichen | `rockTexture` | Rocks, reefs, cliffs |
+| Dressed stone blocks | `stoneTexture` | Breakwaters, quay |
+| Planks | `woodTexture(tint)` | Dinghy hull, thwarts, spars, tiller, quay deck, crates, moored boats |
+| Weathered paint or cloth | `weatheredTexture(tint, seed)` | Rail, oilskin, bucket, pennant, buoy cages, lighthouse gallery and cap, crate bands, house plaster, gull bodies, cabin tops |
+| Slates | `slateTexture` | House roofs |
+| Turf and tracks | `turfTexture` | The headland behind the town |
+| Red and white bands | `bandTexture` | Buoys, lighthouse |
+| Tanned sailcloth | `sailTexture` | The sail, furled sails on moored boats |
+| Gull wing | `wingTexture` | Gull wings: grey, black tips, white trailing edge |
+| Lit windows | `windowTexture` | Emissive map on the houses |
+| Soft glow, fade | `glowTexture`, `fadeTexture` | Halos, the boat's contact shadow on the sea, the lighthouse beam that thins with distance |
+
+Light: a hemisphere fill, a moonlight directional light that casts shadows around the boat
+(2048 map on high, 1024 on medium, off on low), a lightning light that flares with each
+strike, point lights on the stern lantern, the lighthouse, each relit buoy and each crate
+(crate lights off on low). Bloom on medium and high.
 
 Rule: amber is for light and for things to do. Blue-white is salvage, the only thing worth a
 detour. Green only means "right" (trim, the way home, the moment to surf).
@@ -105,7 +130,7 @@ The kit has three layouts, and the overlay follows them from `HudLayout.shape`:
   gauge, and only what fits when `room.tight`.
 
 The kit's segmented control on the title screen does not wrap, so the difficulty field is
-labelled "Sea" with one-word choices (Squall, Mild, Gale; `src/game/index.ts:939`). At 320 wide
+labelled "Sea" with one-word choices (Squall, Mild, Gale; `src/game/index.ts:979`). At 320 wide
 longer labels were cut off. Keep any new choice to one short word.
 
 Touch, controller and keyboard all drive the same `InputState`. Prompts name the right
@@ -113,10 +138,34 @@ control for the device in use ("Hold E", "Hold X", "Hold Light").
 
 ## Motion
 
-The sea, sky, rain, sail, buoys and spouts are always moving. Surfing widens the field of
+The sea, sky, rain, sail, buoys and spouts are always moving. Gulls circle the harbour and
+ride the gale astern of the boat, flapping in bursts and gliding, banking into turns
+(`src/game/life.ts`; 7, 11 or 15 by quality). Four fishing boats moored in the basin roll
+and snub at their lines. Each lightning strike draws a forked bolt over the sea, with a
+glow in the cloud, timed with the thunder. A soft shadow sits under the hull on the water. Surfing widens the field of
 view by up to 9 degrees for the ride. Camera shake, the surf widening, lightning brightness
 and the red hurt edge are cut or reduced when the player turns on reduced motion
-(`kit.reducedMotion`). Search `index.ts` for `reducedMotion`.
+(`kit.reducedMotion`). With reduced motion, a lightning bolt shows at a third of its
+brightness and fades without flickering (`src/game/life.ts:204`). Search `index.ts` and
+`life.ts` for `reducedMotion`.
+
+## Sound
+
+All sound is made in `src/game/audio.ts` from noise and oscillators, through one compressor
+into `kit.audio.out`.
+
+- **Bed:** the gale (broad noise and two whistling bands), rain, the wash along the hull
+  (louder and brighter with speed), the low surge, a four-voice drone that changes chord
+  every 9 s and brightens with each buoy lit, and a low pulse under it. The pulse comes in
+  as the storm builds and quickens towards the peak, with an off-beat once it is severe
+  (`audio.ts:341`).
+- **The bay's voices, placed by distance** (`bayVoices`, `index.ts:366`): each buoy's bell
+  clangs as it rocks, louder as you near it, so you can find a buoy by ear. Relit buoys ring
+  fuller. The lighthouse foghorn sounds every 30 s, gulls cry when they are near, and the
+  hull's timbers creak more as she heels.
+- **Effects:** thunder (and a crack for a close strike), a sea breaking, rocks, bailing,
+  reefing, tacking, a gust, a big sea's warning, a patch's mallet, a surf, a broach, salvage,
+  a buoy relit, the storm's peak, the tide warnings, a refused action, the win and the loss.
 
 ## Don't
 

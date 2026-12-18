@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import { seaHeight, type SeaState } from './ocean';
-import { bandTexture, glowTexture, rockTexture, seeded, stoneTexture, windowTexture, woodTexture } from './textures';
+import { bandTexture, fadeTexture, glowTexture, rockTexture, seeded, slateTexture, stoneTexture, turfTexture, weatheredTexture, windowTexture, woodTexture } from './textures';
 
 export const BAY_RADIUS = 330;
 /** The shore of the town: anything south of this is land. */
@@ -171,7 +171,7 @@ export function buildBay(kit: Kit, scene: THREE.Scene): Bay {
   scene.add(cliffs);
 
   // ---- the town and the harbour ------------------------------------------
-  const land = new THREE.Mesh(new THREE.BoxGeometry(340, 10, 140), new THREE.MeshStandardMaterial({ color: 0x29302a, roughness: 1 }));
+  const land = new THREE.Mesh(new THREE.BoxGeometry(340, 10, 140), new THREE.MeshStandardMaterial({ map: turfTexture(kit), color: 0x9aa39a, roughness: 1 }));
   land.position.set(0, -1.5, SHORE_Z + 70);
   land.receiveShadow = shadows;
   scene.add(land);
@@ -219,14 +219,14 @@ export function buildBay(kit: Kit, scene: THREE.Scene): Bay {
   const tower = new THREE.Mesh(new THREE.CylinderGeometry(2, 2.8, 16, 20), new THREE.MeshStandardMaterial({ map: band, roughness: 0.6 }));
   tower.position.y = 11;
   tower.castShadow = shadows;
-  const gallery = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 0.5, 20), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+  const gallery = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 0.5, 20), new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#26292c', 4), roughness: 0.5, metalness: 0.5 }));
   gallery.position.y = 19.2;
   const lampRoom = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 2.4, 12), new THREE.MeshStandardMaterial({ color: 0xffe2a8, emissive: 0xffc870, emissiveIntensity: 3 }));
   lampRoom.position.y = 20.6;
-  const cap = new THREE.Mesh(new THREE.ConeGeometry(2, 2, 12), new THREE.MeshStandardMaterial({ color: 0x7a1e18, roughness: 0.5 }));
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(2, 2, 12), new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#7a1e18', 6), roughness: 0.5 }));
   cap.position.y = 22.8;
   lighthouse.add(tower, gallery, lampRoom, cap);
-  const beamMaterial = new THREE.MeshBasicMaterial({ color: 0xffe0a0, transparent: true, opacity: 0.03, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.FrontSide });
+  const beamMaterial = new THREE.MeshBasicMaterial({ map: fadeTexture(kit), color: 0xffe0a0, transparent: true, opacity: 0.05, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.FrontSide });
   const beam = new THREE.Group();
   for (const side of [1, -1]) {
     const cone = new THREE.Mesh(new THREE.ConeGeometry(4.5, 110, 20, 1, true).translate(0, -60, 0).rotateZ((side * Math.PI) / 2), beamMaterial);
@@ -241,13 +241,14 @@ export function buildBay(kit: Kit, scene: THREE.Scene): Bay {
   scene.add(lighthouse);
   colliders.push({ x: 14, z: 255, r: 4, wall: true });
   // Houses with lit windows on the shore.
-  const roofMaterial = new THREE.MeshStandardMaterial({ color: 0x3a2a26, roughness: 0.8 });
+  const roofMaterial = new THREE.MeshStandardMaterial({ map: slateTexture(kit), color: 0xb0a8a4, roughness: 0.55, metalness: 0.1 });
+  const plaster = weatheredTexture(kit, '#c8c2b6', 12);
   for (let i = 0; i < 16; i += 1) {
     const w = 7 + rand() * 6;
     const h = 5 + rand() * 6;
     const d = 6 + rand() * 4;
     const windows = windowTexture(kit, 100 + i);
-    const house = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: rand() < 0.5 ? 0x8d877b : 0x6b7680, roughness: 0.9, emissive: 0xffffff, emissiveMap: windows, emissiveIntensity: 1.6 }));
+    const house = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ map: plaster, color: rand() < 0.5 ? 0x8d877b : 0x6b7680, roughness: 0.9, emissive: 0xffffff, emissiveMap: windows, emissiveIntensity: 1.6 }));
     const x = -140 + i * 18 + (rand() - 0.5) * 4;
     const z = SHORE_Z + 16 + rand() * 30 + Math.abs(x) * 0.12;
     house.position.set(x, 3.5 + h / 2 + Math.abs(x) * 0.02, z);
@@ -258,13 +259,14 @@ export function buildBay(kit: Kit, scene: THREE.Scene): Bay {
     roof.position.set(x, house.position.y + h / 2 + 2, z);
     roof.rotation.y = house.rotation.y;
     roof.scale.set(w / Math.max(w, d), 1, d / Math.max(w, d));
+    roof.castShadow = shadows;
     scene.add(roof);
   }
 
   // ---- buoys -------------------------------------------------------------
   const glow = glowTexture(kit);
   const bands = bandTexture(kit);
-  const cageMaterial = new THREE.MeshStandardMaterial({ color: 0x2a2d30, roughness: 0.5, metalness: 0.6 });
+  const cageMaterial = new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#33363a', 8), roughness: 0.5, metalness: 0.6 });
   const floatMaterial = new THREE.MeshStandardMaterial({ map: bands, roughness: 0.55 });
   const buoys: Buoy[] = BUOY_SPOTS.map((spot) => {
     const group = new THREE.Group();
@@ -334,7 +336,7 @@ export function buildBay(kit: Kit, scene: THREE.Scene): Bay {
     lightning.target.position.copy(focus);
     lightning.intensity = flash * 7;
     beam.rotation.y = time * 0.9;
-    beamMaterial.opacity = 0.03 + flash * 0.02;
+    beamMaterial.opacity = 0.05 + flash * 0.02;
 
     for (const foam of foams) {
       const h = seaHeight(foam.position.x, foam.position.z, sea);

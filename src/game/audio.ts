@@ -4,7 +4,7 @@
 // kit's output, so volume, mute and pause just work.
 import type { Kit } from '../platform/kit/types';
 
-export type SoundName = 'thunder' | 'crash' | 'crunch' | 'bail' | 'light' | 'reef' | 'warn' | 'gust' | 'win' | 'lose' | 'tack' | 'tide' | 'patch' | 'surf' | 'salvage' | 'broach' | 'peak' | 'deny';
+export type SoundName = 'thunder' | 'crash' | 'crunch' | 'bail' | 'light' | 'reef' | 'warn' | 'gust' | 'win' | 'lose' | 'tack' | 'tide' | 'patch' | 'surf' | 'salvage' | 'broach' | 'peak' | 'deny' | 'bell' | 'horn' | 'gull' | 'creak' | 'strike';
 
 export interface SoundState {
   /** 0 to 1.5: wind strength now, gusts included. */
@@ -21,6 +21,8 @@ export interface SoundState {
   /** 0 to 1: water in the boat, for the slosh. */
   water: number;
   bailing: boolean;
+  /** 0 to 1: how far the storm has built. Drives the pulse under the drone. */
+  pressure: number;
 }
 
 export interface Sound {
@@ -139,6 +141,7 @@ export function createSound(kit: Kit): Sound {
   let chordAt = 0;
   let chord = 0;
   let flapLevel = 0;
+  let beatAt = 0;
 
   const envelope = (node: AudioNode, peak: number, attack: number, hold: number, release: number, at: number): GainNode => {
     const g = ctx.createGain();
@@ -258,6 +261,49 @@ export function createSound(kit: Kit): Sound {
         [12, 8, 5, 0].forEach((n, i) => tone('sawtooth', note(n + 12), 0.1, 0.05, 1.6, i * 0.35, 0.97));
         burst('lowpass', 1200, 80, 0.6, 0.7, 0.2, 3, 0, 0.6);
         break;
+      case 'bell': {
+        // A bell buoy: an inharmonic clang that rings on, quieter with distance.
+        const base = 520 + Math.random() * 30;
+        [1, 2.76, 5.4, 8.93].forEach((ratio, i) => tone('sine', base * ratio, (0.09 / (i + 1)) * strength, 0.002, 2.6 - i * 0.5));
+        break;
+      }
+      case 'horn':
+        // The lighthouse's foghorn: two long low notes.
+        tone('sawtooth', 98, 0.08 * strength, 0.4, 2.2, 0, 0.985);
+        tone('sawtooth', 98.6, 0.06 * strength, 0.4, 2.2, 0, 0.985);
+        tone('sawtooth', 73.4, 0.08 * strength, 0.4, 2.6, 2.4, 0.985);
+        break;
+      case 'gull': {
+        // A gull's cry: a falling, nasal wail, twice.
+        const f = 1300 + Math.random() * 300;
+        for (const d of [0, 0.32]) {
+          const at = ctx.currentTime + d;
+          const o = ctx.createOscillator();
+          o.type = 'sawtooth';
+          o.frequency.setValueAtTime(f, at);
+          o.frequency.linearRampToValueAtTime(f * 1.15, at + 0.06);
+          o.frequency.exponentialRampToValueAtTime(f * 0.62, at + 0.28);
+          const nasal = filter('bandpass', 1800, 4);
+          o.connect(nasal);
+          const g = envelope(nasal, 0.12 * strength, 0.02, 0.05, 0.22, at);
+          g.connect(master);
+          const r = gain(0.4);
+          g.connect(r).connect(reverb);
+          o.start(at);
+          o.stop(at + 0.45);
+        }
+        break;
+      }
+      case 'creak':
+        // Timber working in a seaway.
+        tone('sawtooth', 90 + Math.random() * 40, 0.035 * strength, 0.08, 0.35, 0, 1.25 + Math.random() * 0.3);
+        burst('bandpass', 260, 420, 9, 0.08 * strength, 0.1, 0.3, 0, 0.1);
+        break;
+      case 'strike':
+        // A close strike: the crack before the roll.
+        burst('highpass', 3000, 600, 0.7, 0.6 * strength, 0.002, 0.25, 0, 0.6);
+        burst('lowpass', 1600, 90, 0.8, 0.9 * strength, 0.01, 1.2, 0.05, 0.8);
+        break;
       default:
         break;
     }
@@ -290,6 +336,33 @@ export function createSound(kit: Kit): Sound {
       chord = (chord + 1) % CHORDS.length;
       const notes = CHORDS[chord];
       voices.forEach((o, i) => o.frequency.setTargetAtTime(note(notes[i] + (s.lit >= i ? 12 : 0)), now, 1.5));
+    }
+    // The pulse: a low drum under the drone that comes in as the storm builds and quickens towards the peak.
+    beatAt -= dt;
+    if (beatAt <= 0) {
+      const p = Math.max(0, s.pressure - 0.1);
+      beatAt = 1.7 - Math.min(1, s.pressure) * 0.85;
+      if (p > 0) {
+        const at = ctx.currentTime;
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(82, at);
+        o.frequency.exponentialRampToValueAtTime(41, at + 0.35);
+        const g = envelope(o, Math.min(0.32, p * 0.4), 0.005, 0, 0.5, at);
+        g.connect(master);
+        o.start(at);
+        o.stop(at + 0.6);
+        // An off-beat answer once it is severe.
+        if (s.pressure > 0.55) {
+          const o2 = ctx.createOscillator();
+          o2.type = 'triangle';
+          o2.frequency.setValueAtTime(note(7), at + beatAt * 0.5);
+          const g2 = envelope(o2, 0.05 * s.pressure, 0.005, 0, 0.25, at + beatAt * 0.5);
+          g2.connect(master);
+          o2.start(at + beatAt * 0.5);
+          o2.stop(at + beatAt * 0.5 + 0.35);
+        }
+      }
     }
     padFilter.frequency.setTargetAtTime(260 + s.lit * 260, now, 1.5);
     padGain.gain.setTargetAtTime(0.035 + s.lit * 0.018, now, 1.5);

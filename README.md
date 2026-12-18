@@ -84,6 +84,9 @@ Read [TEMPLATE_RULES.md](TEMPLATE_RULES.md) first. In short:
   taken crate washes up somewhere else later.
 - **Look** around with the mouse, the right stick or by dragging. The camera drifts back
   behind the boat when you let go.
+- **Listen.** Each buoy has a bell that clangs as it rocks, louder the closer you are, so you
+  can find a dark buoy by ear in the rain. The lighthouse foghorn marks the harbour every 30 s,
+  and a low pulse under the music quickens as the storm builds.
 
 How the mechanics feed each other: rocks hole the hull, and the leak fills the boat. Bailing
 empties it, but patching stops it, at the cost of steering and of a patch you only get back
@@ -132,51 +135,61 @@ the 1200 by 630 share image, a screenshot of the game's own title screen. The pl
 the game from `src/game` with its own `index.html`, so `scripts/share-tags.mjs` and
 `dist/og.png` only matter for this static export.
 
+### What the finish stage added
+
+- **World:** every surface is textured in code. New textures for the turf behind the town,
+  slate roofs, house plaster, weathered paint on the buoy cages, lighthouse gallery and cap,
+  crate bands, the rail, oilskin, bucket and pennant, and gull wings (`src/game/textures.ts`).
+  Four fishing boats are moored in the basin. Gulls wheel over the harbour and ride the gale
+  astern of the boat. Lightning draws forked bolts over the sea with the thunder. The boat
+  throws a soft shadow on the water. The lighthouse beam fades along its length
+  (`src/game/life.ts`, `src/game/bay.ts`).
+- **Sound:** bell buoys (placed by distance, so they help you find a buoy), the lighthouse
+  foghorn, gull cries, hull creaks that grow as she heels, a crack for a close lightning strike,
+  and a low pulse under the drone that comes in as the storm builds and quickens towards the
+  peak (`src/game/audio.ts`, `bayVoices` in `src/game/index.ts`).
+- **Words:** a shorter briefing (52 words) that keeps the situation, the four jobs and the goal.
+- **Settings:** gull count scales with quality (7, 11, 15), gull and moored-boat shadows are off
+  on low, and under reduced motion a bolt shows at a third of its brightness with no flicker.
+
 ### Validation record
 
-These commands were run on the final source. The stage 2 results:
+These commands were run on the final source (stage 3):
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Typecheck | `npx tsc --noEmit -p .` | No errors. |
-| Production build | `npm run build`, then `node scripts/share-tags.mjs` | Built in about 1 s: one JS chunk of 810 kB (223 kB gzip), plus CSS. `dist/og.png` was restored from git after the build. |
-| Rules simulation | A scratch script (not committed) bundles `src/game` with esbuild, mocks the kit, and steps `update()` 30 times a second, with an autopilot that reads the gauge and markers. It tacks, trims, bails, patches when the hull is below 55%, surfs when the gauge says so, detours for nearby crates and lights buoys. It does not steer around rocks. | **Idle:** swamped at 56 s (Mild), 115 s (Squall) and 98 s (Gale). **Bail only:** lost when the tide turned on every setting. **Autopilot, 4 runs each:** Mild won 4 of 4 (4:10 to 5:57). Squall won 3 of 4 (3:56 to 5:46). Gale won 2 of 4 (3:03 and 5:57); the other two ran out of tide with 2 buoys lit. Autopilot runs surfed 0 to 3 seas and took 1 to 4 crates. Every run reached the Peak where all three buoys were lit. Progress never went down in any run. An earlier pass found the gauge saying "Surf now" before a press was accepted, which answered "Too soon". The windows now match. |
-| Browser play | Headless Chromium (SwiftShader WebGL) on the served `dist/`. At 1440x900: Play, W, D, Space, Shift, G and F held. At 390x844 and 844x390 with touch: Play, then Patch, Surf and Reef held down for 250 ms each. | No page errors, failed requests or horizontal overflow. The touch layouts show Bail, Reef, Patch, Surf and Light. Patch with a sound hull says "The hull is sound". Surf with no sea says "Surf needs a big sea under the stern". The coached lesson, the three meters, the counters, the gauge and the blue Salvage marker showed in all three layouts. A synthetic tap that lasts less than one frame is not seen by the kit's touch buttons. Real fingers hold longer, and that is the protected kit's behaviour. |
-| Design probe | `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste` (Playwright installed under `$TMPDIR`) | 14 of 16 checks pass: render, layout, targets, contrast, eyebrows, type-sizes, type-faces, glyphs, slogans, repetition, copy-budget (57 words of prose at 390, bar 60), chrome, motion and share. **casing** and **tracking** fail, as in stage 1. Both come from uppercase and letter-spacing rules in the protected `src/platform/shell.css`. The 390 screenshot shows the title, tagline, briefing, the Sea choice and Play on the first screen. |
+| Production build | `npm run build`, `git checkout -- dist/og.png`, `node scripts/share-tags.mjs` | Built in about 3 s: one JS chunk of 822 kB (228 kB gzip), plus CSS. Asset URLs are relative (`./assets/...`). |
+| Source rules | `grep` of `src/game` for page globals, refused member names, `any`, `as unknown`, `Object.keys/values/entries/assign`, `kit.owns`, `resume`, `preview` and `destination` | None in code. `items.json` is `{ "items": [] }`. Every sound goes to `kit.audio.out` through the game's compressor. |
+| Rules simulation | A scratch script (not committed) bundles `src/game` with esbuild, mocks the kit (no WebGL, a stand-in audio graph), runs the title idle, then steps `update()` 30 times a second on each Sea setting | **Idle:** swamped at 55 s (Squall), 111 s (Mild) and 48 s (Gale), inside the 120 s limit. **Bail and wiggle the helm, no trimming:** swamped at 4:40, 5:30 and 3:44. No exceptions. Progress never went down. `start()` was called six times on one game with no reload. The stage 2 autopilot results for winning runs still apply: this stage changed no rule. |
+| Browser play | Headless Chromium (SwiftShader WebGL) on the served `dist/`. 1280x720 with keyboard: Play, W, D and F held. 390x844 and 844x390 with touch: Play tapped. A second 1280x720 run dragged the camera round to the harbour. | No page errors and no requests outside the page's own server. The only console warning is three.js saying `PCFSoftShadowMap` is now `PCFShadowMap`; the kit sets that, not the game. No horizontal overflow in any of the three. In every layout the compass, markers, gauge and its advice line are inside the view and clear of the kit's objective, meters, counters, pause button and touch buttons (checked on the screenshots and against the kit's rectangles: wide meters 20,617 to 260,702 and counters 838,656 to 1260,702; upright buttons 212,548 to 374,748; side buttons 598,280 to 830,380). The harbour shot shows gulls, the striped lighthouse, the slate-roofed town with lit windows and the fading beam. |
+| Frame rate | The same headless browser, title screen | 7 fps at 1280x720 and 390x844 in software rendering. The stage 2 export got 7.5 and 9 fps there. Software rendering says nothing about a GPU; the cost added is about 100 small draw calls (gulls and moored boats) and three small bolt meshes that are drawn only while a bolt shows. The sea is the main load (88k triangles at medium). |
+| Design probe | `node .imd/reads/skills/design-critic/scripts/taste.mjs` (Playwright from `$HOME/.imd-taste`) | With `--out test/scratch/taste` the probe's full-page screenshot timed out after 30 s on this machine. The stage 2 export from git times out the same way here, so the cause is this machine's software WebGL, not the change. Run without `--out` (no screenshots): 14 of 16 checks pass: render, layout, targets, contrast, eyebrows, type-sizes, type-faces, glyphs, slogans, repetition, copy-budget (52 words of prose at 390, bar 60), chrome, motion and share. **casing** and **tracking** fail, as in stages 1 and 2. Both come from uppercase and letter-spacing rules in the protected `src/platform/shell.css`. My own 390x844 screenshot of the title screen shows the title, tagline, briefing, the Sea choice and Play on the first screen. |
 
-Better Interface review (`.imd/reads/skills/better-interface/REFERENCE.md`) of the stage 2
+Better Interface review (`.imd/reads/skills/better-interface/REFERENCE.md`) of the stage 3
 changes, covering all six areas:
 
-- **Layout: checked. Finding (high), fixed.** The third difficulty choice was cut off by the kit's
-  segmented control, which does not wrap: by 71 px at 320 wide and by 5 px at 390 (probe
-  `layout` check). It is fixed by naming the field "Sea" with one-word choices
-  (`src/game/index.ts:939`). The probe was rerun and `layout` passes. Overlay pieces are still
-  placed from `kit.hud.layout()`, and the Speed counter is left out unless the view is wide
-  (`src/game/index.ts:846`), so the upright phone's counter row keeps four items.
-- **UI: checked. Finding (medium), fixed.** The surf cue lit before a press was accepted, so
-  the game said "Surf now" and then "Too soon". The cue and the press now share one window
-  (`src/game/index.ts:714`). **Finding (low), fixed:** a refused Patch muted a refused Surf for
-  2 s, because both used one cooldown. Surf now has its own (`src/game/index.ts:724`). Every new
-  action answers at once in motion, light and sound. Patch: amber sparks, the work ring, a
-  knock-knock-knock and the Hull meter refilling. Surf: bow spray, a wider view, a rush and
-  "Surfing" on the gauge. Salvage: a blue and amber burst and a chime. Broach: a slew, spray and
-  a red edge.
-- **Writing: checked.** Notices are one sentence that says what happened and what to do. The
-  lessons name the control for the device in use (`CONTROLS`, `src/game/index.ts:93`). A refused
-  action says why ("The hull is sound...", "No patches left. Sail through a salvage crate...").
-- **Accessibility: checked (source and probe).** The kit owns focus, keyboard and targets
-  (the probe's `targets` check passes). Under reduced motion the surf widening is off
-  (`src/game/index.ts:828`), as are shake and flashes. The surf cue has words as well as the green
-  bar (`src/game/overlay.ts:369`). The salvage marker has a name as well as a colour.
-- **Typography: checked.** There is no new font or size. New words go through the kit's HUD,
-  and the gauge uses the one overlay `FONT`. The kit's capitals and tracking are outside the
+- **UI: checked. Finding (medium), fixed.** The lighthouse beam was a flat, even cone. Seen from
+  near the harbour it read as a solid tan bar across the sky on the title screen and at the start
+  of a run. It now fades along its length (`fadeTexture`, `src/game/bay.ts:229`). Every event
+  answers in motion, light and sound. Lightning now has a bolt as well as a flash.
+- **Layout: checked.** No overlay piece moved. The three screenshots and the kit's rectangles
+  above show nothing of the game's under or over the kit's pieces.
+- **Writing: checked. Finding (low), fixed.** The briefing ran to 57 words, near the probe's bar
+  of 60. It is now 52 words and still says the situation, the jobs and the goal
+  (`src/game/index.ts:975`).
+- **Accessibility: checked (source and probe).** Sound carries meaning as well as mood (bells
+  louder near a buoy), but nothing needs sound: buoys still have markers and distances. Reduced
+  motion takes the flicker out of lightning bolts and dims them (`src/game/life.ts:204`).
+- **Typography: checked.** No new font or size. The kit's capitals and tracking are outside the
   game's scope (see the probe).
-- **Colour: checked.** One new role: blue-white for salvage (`src/game/index.ts:851`,
-  `src/game/salvage.ts`). Green keeps one meaning, "right", now including "surf now". Text over
-  the moving 3D scene was not measured.
+- **Colour: checked.** The new world colours keep the rule that warm light means safety and
+  progress and grey-blue means the storm. No new overlay colour.
 
 Not done or measured: contrast of text over the moving 3D scene (the probe skips text over a
 canvas), a real screen reader, real phones, controllers and touch hardware, and the frame rate
 on a GPU. The headless browser renders WebGL in software, so its frame rate means nothing. Sound
-was checked only as code, not by ear. Play balance was checked by the autopilot above, not by
-human playtesters.
+was checked only as code (the simulation ran it against a stand-in audio graph), not by ear.
+Play balance was checked by the autopilot in stage 2 and the simulation above, not by human
+playtesters. A full run, start to finish, was not played in the browser: software rendering runs
+the game at a few frames a second, and the kit caps each step at 1/20 s.

@@ -26,6 +26,7 @@ import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platf
 import { createSound } from './audio';
 import { BASIN, BAY_RADIUS, buildBay, SHORE_Z, START } from './bay';
 import { buildBoat } from './boat';
+import { buildLife } from './life';
 import { buildSea, FOG_COLOR, seaHeight } from './ocean';
 import { clearOverlay, drawOverlay, type Marker } from './overlay';
 import { Particles } from './particles';
@@ -113,6 +114,12 @@ function setup(kit: Kit): Game {
   const particles = new Particles(kit.quality === 'low' ? 900 : 2400);
   scene.add(particles.points);
   const sound = createSound(kit);
+  const life = buildLife(kit, scene, kit.reducedMotion);
+  // Timers for the sounds of the bay itself: bell buoys, the foghorn, gulls and the boat's timbers.
+  const bellIn = [1.5, 2.6, 3.4];
+  let hornIn = 8;
+  let gullIn = 4;
+  let creakIn = 3;
 
   // ---- run state -------------------------------------------------------------
   let tuning = TUNING.squall;
@@ -266,7 +273,9 @@ function setup(kit: Kit): Game {
       boltIn = 5 + Math.random() * 10 - pressure * 3;
       const near = Math.random();
       flashTarget = (0.5 + near * 0.6) * (kit.reducedMotion ? 0.2 : 1);
+      life.strike(near, focus.x, focus.z);
       sound.play('thunder', near);
+      if (near > 0.7) sound.play('strike', near);
     }
     flash = Math.max(0, flash - dt * 4);
     if (flashTarget > 0) {
@@ -353,6 +362,35 @@ function setup(kit: Kit): Game {
     }
   };
 
+  /** The bay's own voices, placed by distance: bell buoys rocking, the foghorn, gulls and the hull working. */
+  const bayVoices = (dt: number) => {
+    for (let i = 0; i < bay.buoys.length; i += 1) {
+      bellIn[i] -= dt;
+      if (bellIn[i] > 0) continue;
+      bellIn[i] = 2 + Math.random() * 2.8 - pressure;
+      const b = bay.buoys[i];
+      const d = Math.hypot(b.x - pos.x, b.z - pos.y);
+      if (d < 220) sound.play('bell', Math.pow(1 - d / 220, 2) * (b.lit ? 1 : 0.6));
+    }
+    hornIn -= dt;
+    if (hornIn <= 0) {
+      hornIn = 30;
+      const d = Math.hypot(14 - pos.x, 255 - pos.y);
+      sound.play('horn', clamp(1 - d / 600, 0.3, 1));
+    }
+    gullIn -= dt;
+    if (gullIn <= 0) {
+      gullIn = 5 + Math.random() * 9;
+      const d = life.gullDistance(pos.x, pos.y);
+      if (d < 70) sound.play('gull', 0.4 + 0.6 * (1 - d / 70));
+    }
+    creakIn -= dt;
+    if (creakIn <= 0) {
+      creakIn = 2.5 + Math.random() * 4 - Math.min(1.5, heel);
+      if (started && !over) sound.play('creak', 0.5 + Math.min(1, heel) * 0.8);
+    }
+  };
+
   const animate = (dt: number) => {
     updateWeather(dt);
     settleBoat(dt);
@@ -366,6 +404,8 @@ function setup(kit: Kit): Game {
     for (const l of salvage.lost) {
       if (Math.hypot(l.x - pos.x, l.z - pos.y) < 220) particles.burst(l.x, 1, l.z, 40, 7, 1.2, 0.8, 1.2, 0.9, 0.6, 3);
     }
+    life.update(dt, sea.state.time, sea.state, pos.x, pos.y, heading, wind.x, wind.y, flash);
+    bayVoices(dt);
     sea.update(camera.position.x, camera.position.z, flash, wind.x, wind.y, dawn);
     bay.update(dt, sea.state.time, sea.state, focus, camera, wind, 0.45 + pressure * 0.55, flash);
     ambientParticles(dt);
@@ -859,7 +899,7 @@ function setup(kit: Kit): Game {
         gauge: { windFrom: relWindFrom, wind: windNow, boom: sheet, best, irons, gust: gust > 0.3, reefed, seaFrom, surf: surfReady || surfArmed, surfing: surfT > 0 },
       });
 
-      sound.update(dt, { wind: windNow, rain: 0.45 + pressure * 0.55, speed: clamp(speed / MAX_SPEED, 0, 1), luff: luff * Math.min(1, windNow), spout: clamp(1 - spoutDistance / 90, 0, 1), lit: nowLit, water, bailing });
+      sound.update(dt, { wind: windNow, rain: 0.45 + pressure * 0.55, speed: clamp(speed / MAX_SPEED, 0, 1), luff: luff * Math.min(1, windNow), spout: clamp(1 - spoutDistance / 90, 0, 1), lit: nowLit, water, bailing, pressure });
 
       // ---- the end of a run ----
       if (nowLit === 3 && Math.abs(pos.x - BASIN.x) < BASIN.halfWidth && pos.y > BASIN.from) {
@@ -894,7 +934,7 @@ function setup(kit: Kit): Game {
       hurt = Math.max(0, hurt - dt * 2);
       placeCamera(dt, false);
       animate(dt);
-      sound.update(dt, { wind: windNow, rain: 0.5, speed: 0, luff: 0.2, spout: 0, lit: litCount(), water, bailing: false });
+      sound.update(dt, { wind: windNow, rain: 0.5, speed: 0, luff: 0.2, spout: 0, lit: litCount(), water, bailing: false, pressure: 0 });
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
@@ -932,7 +972,7 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'STORM',
   tagline: 'Relight the bay\'s buoys before the tide turns',
-  briefing: 'The storm has put out the three buoys that guard the bay. Read the wind and trim the sail, bail when seas break over you, patch the hull after the rocks, and surf the big seas home. Relight all three and get inside the harbour before the tide turns.',
+  briefing: 'The storm has put out the three buoys that guard the bay. Trim the sail to the wind, bail when seas break aboard, patch the hull after the rocks and surf the big seas. Relight all three and make harbour before the tide turns.',
   theme: { accent: '#ffb44c', ink: '#e8eef2', surface: '#0b1219' },
   actions: { primary: 'Bail', secondary: 'Reef', jump: 'Patch', dash: 'Surf', use: 'Light' },
   options: [

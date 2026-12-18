@@ -191,3 +191,122 @@ export function windowTexture(kit: Kit, seed: number): THREE.CanvasTexture {
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
+
+/** A mottled, weathered surface in one tint: paint, oilskin, varnished spars, iron. */
+export function weatheredTexture(kit: Kit, tint: string, seed: number, streaks = true): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = kit.canvas2d(size, size);
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const rand = seeded(seed);
+    ctx.fillStyle = tint;
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 260; i += 1) {
+      const dark = rand() < 0.55;
+      ctx.fillStyle = dark ? `rgba(0, 0, 0, ${0.04 + rand() * 0.1})` : `rgba(255, 245, 225, ${0.03 + rand() * 0.07})`;
+      const r = 2 + rand() * 9;
+      ctx.beginPath();
+      ctx.arc(rand() * size, rand() * size, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (streaks) {
+      for (let i = 0; i < 40; i += 1) {
+        ctx.fillStyle = `rgba(20, 14, 8, ${0.05 + rand() * 0.12})`;
+        ctx.fillRect(rand() * size, rand() * size, 1 + rand() * 1.5, 10 + rand() * 40);
+      }
+    }
+  }
+  return finish(canvas, 1);
+}
+
+/** Rows of wet slates for the roofs of the town. */
+export function slateTexture(kit: Kit): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = kit.canvas2d(size, size);
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const rand = seeded(77);
+    ctx.fillStyle = '#17181b';
+    ctx.fillRect(0, 0, size, size);
+    const rowH = 12;
+    for (let r = 0; r * rowH < size; r += 1) {
+      let x = r % 2 === 0 ? 0 : -8;
+      while (x < size) {
+        const w = 14 + rand() * 6;
+        const v = 44 + Math.floor(rand() * 26);
+        ctx.fillStyle = `rgb(${v + 6}, ${v - 4}, ${v - 8})`;
+        ctx.fillRect(x + 1, r * rowH + 1, w - 2, rowH - 1);
+        ctx.fillStyle = 'rgba(160, 190, 210, 0.08)';
+        ctx.fillRect(x + 1, r * rowH + rowH - 3, w - 2, 2);
+        if (rand() < 0.15) {
+          ctx.fillStyle = 'rgba(70, 90, 50, 0.4)';
+          ctx.fillRect(x + 2, r * rowH + 2, 4 + rand() * 6, 4);
+        }
+        x += w;
+      }
+    }
+  }
+  return finish(canvas, 2);
+}
+
+/** Rough turf, gorse and bare earth for the headland behind the town. */
+export function turfTexture(kit: Kit): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = kit.canvas2d(size, size);
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const rand = seeded(53);
+    ctx.fillStyle = '#25301f';
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 900; i += 1) {
+      const tone = rand();
+      ctx.fillStyle = tone < 0.5 ? `rgba(60, 78, 40, ${0.2 + rand() * 0.3})` : tone < 0.8 ? `rgba(20, 26, 16, ${0.3 + rand() * 0.3})` : `rgba(90, 76, 52, ${0.2 + rand() * 0.25})`;
+      ctx.fillRect(rand() * size, rand() * size, 2 + rand() * 6, 1 + rand() * 3);
+    }
+    // A worn track or two.
+    ctx.strokeStyle = 'rgba(80, 66, 48, 0.5)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(0, size * 0.3);
+    ctx.bezierCurveTo(size * 0.3, size * 0.2, size * 0.6, size * 0.6, size, size * 0.5);
+    ctx.stroke();
+  }
+  return finish(canvas, 6);
+}
+
+/** A gull's wing from above: pale grey, dark tips, white trailing edge. u runs root to tip. */
+export function wingTexture(kit: Kit): THREE.CanvasTexture {
+  const canvas = kit.canvas2d(64, 32);
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createLinearGradient(0, 0, 64, 0);
+    g.addColorStop(0, '#c9ced3');
+    g.addColorStop(0.7, '#a9b0b7');
+    g.addColorStop(0.82, '#1c1d20');
+    g.addColorStop(1, '#0c0c0e');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 32);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+    ctx.fillRect(0, 26, 50, 6);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/** Bright at one end of the v axis, fading to nothing at the other: for beams of light that thin with distance. */
+export function fadeTexture(kit: Kit): THREE.CanvasTexture {
+  const canvas = kit.canvas2d(8, 128);
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createLinearGradient(0, 0, 0, 128);
+    g.addColorStop(0, 'rgba(255, 255, 255, 1)');
+    g.addColorStop(0.25, 'rgba(150, 150, 150, 1)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 1)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 8, 128);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}

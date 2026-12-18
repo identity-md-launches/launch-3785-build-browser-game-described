@@ -2,7 +2,7 @@
 // the stern and a sailor in oilskins who steers, trims and bails.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { sailTexture, woodTexture } from './textures';
+import { sailTexture, weatheredTexture, woodTexture } from './textures';
 
 export interface BoatPose {
   time: number;
@@ -100,7 +100,7 @@ export function buildBoat(kit: Kit): Boat {
     const t = i / 24;
     railPoints.push(new THREE.Vector3(halfWidth(t), sheerAt(t), STERN + (BOW - STERN) * t));
   }
-  const railMaterial = new THREE.MeshStandardMaterial({ color: 0xc9b48a, roughness: 0.5 });
+  const railMaterial = new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#c9b48a', 21), roughness: 0.5 });
   const rail = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPoints, true), 80, 0.06, 5, true), railMaterial);
   tilt.add(rail);
   const plank = new THREE.MeshStandardMaterial({ map: woodTexture(kit, '#8a6a44'), roughness: 0.8 });
@@ -113,12 +113,12 @@ export function buildBoat(kit: Kit): Boat {
   }
 
   // Bilge water: rises with what the boat has shipped.
-  const bilgeMaterial = new THREE.MeshStandardMaterial({ color: 0x24505e, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.85 });
+  const bilgeMaterial = new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#2f6070', 22, false), roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.85 });
   const bilge = new THREE.Mesh(new THREE.CircleGeometry(1, 28).rotateX(-Math.PI / 2), bilgeMaterial);
   tilt.add(bilge);
 
   // Mast, boom and sail.
-  const spar = new THREE.MeshStandardMaterial({ color: 0xb08a58, roughness: 0.6 });
+  const spar = new THREE.MeshStandardMaterial({ map: woodTexture(kit, '#b08a58'), roughness: 0.6 });
   const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 6.6, 8), spar);
   mast.position.set(0, 3.0, 1.1);
   mast.castShadow = shadows;
@@ -153,7 +153,7 @@ export function buildBoat(kit: Kit): Boat {
   // Pennant at the masthead: points the way the wind blows.
   const pennantPivot = new THREE.Group();
   pennantPivot.position.set(0, 6.3, 1.1);
-  const pennant = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0.12, 0), new THREE.Vector3(0, -0.12, 0), new THREE.Vector3(0, 0, 0.9)]), new THREE.MeshBasicMaterial({ color: 0xff5533, side: THREE.DoubleSide }));
+  const pennant = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0.12, 0), new THREE.Vector3(0, -0.12, 0), new THREE.Vector3(0, 0, 0.9)]), new THREE.MeshBasicMaterial({ map: weatheredTexture(kit, '#ff5533', 23, false), side: THREE.DoubleSide }));
   pennantPivot.add(pennant);
   tilt.add(pennantPivot);
 
@@ -169,13 +169,13 @@ export function buildBoat(kit: Kit): Boat {
   tilt.add(tillerPivot);
 
   // The sailor.
-  const oilskin = new THREE.MeshStandardMaterial({ color: 0xe0b020, roughness: 0.45 });
+  const oilskin = new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#e0b020', 24), roughness: 0.45 });
   const sailor = new THREE.Group();
   sailor.position.set(0.25, 0.25, -1.3);
   const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.3, 0.55, 4, 10), oilskin);
   body.position.y = 0.55;
   body.castShadow = shadows;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), new THREE.MeshStandardMaterial({ color: 0xd9a27c, roughness: 0.7 }));
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#d9a27c', 25, false), roughness: 0.7 }));
   head.position.y = 1.15;
   const hat = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.25, 12), oilskin);
   hat.position.y = 1.32;
@@ -185,7 +185,7 @@ export function buildBoat(kit: Kit): Boat {
   const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.5, 3, 6), oilskin);
   sleeve.position.y = -0.3;
   arm.add(sleeve);
-  const bucketMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.22, 10), new THREE.MeshStandardMaterial({ color: 0x8b8f93, metalness: 0.6, roughness: 0.4 }));
+  const bucketMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.22, 10), new THREE.MeshStandardMaterial({ map: weatheredTexture(kit, '#8b8f93', 26), metalness: 0.6, roughness: 0.4 }));
   bucketMesh.position.y = -0.62;
   arm.add(bucketMesh);
   sailor.add(arm);
